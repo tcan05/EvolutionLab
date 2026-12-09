@@ -1,0 +1,174 @@
+@import "tailwindcss";
+
+:root {
+  --bg-void: oklch(0.13 0.015 235);
+  --bg-surface: oklch(0.175 0.016 235);
+  --bg-elevated: oklch(0.215 0.018 235);
+  --bg-hover: oklch(0.26 0.02 235);
+  --border-subtle: oklch(0.29 0.018 235);
+  --border-strong: oklch(0.39 0.02 235);
+
+  --text-primary: oklch(0.95 0.008 235);
+  --text-secondary: oklch(0.8 0.014 235);
+  --text-muted: oklch(0.7 0.014 235);
+
+  --accent-solid: oklch(0.74 0.135 198);
+  --accent-hover: oklch(0.8 0.135 198);
+  --accent-fg: oklch(0.15 0.02 235);
+  --accent-soft: oklch(0.74 0.135 198 / 0.15);
+  --accent-text: oklch(0.82 0.12 198);
+  --focus-ring: oklch(0.82 0.14 198);
+
+  --trophic-herbivore: oklch(0.76 0.15 154);
+  --trophic-carnivore: oklch(0.71 0.17 28);
+  --trophic-food: oklch(0.84 0.15 112);
+
+  --status-famine: oklch(0.77 0.15 74);
+  --status-heat: oklch(0.69 0.19 25);
+  --status-cold: oklch(0.76 0.13 230);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html {
+  color-scheme: dark;
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background-color: var(--bg-void);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-void);
+  color: var(--text-primary);
+  caret-color: var(--accent-solid);
+}
+
+::selection {
+  background-color: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.evo-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.evo-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.evo-pressable {
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 150ms var(--ease-out),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.evo-pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .evo-surface-btn:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+}
+
+.evo-drawer {
+  overscroll-behavior: contain;
+  transition: transform 260ms var(--ease-drawer);
+}
+
+.evo-inspector {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+}
+
+.evo-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.evo-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.evo-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  border: 2px solid var(--bg-void);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), background-color 140ms ease;
+}
+
+.evo-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  border: 2px solid var(--bg-void);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), background-color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .evo-slider:hover::-webkit-slider-thumb {
+    background: var(--accent-hover);
+    transform: scale(1.1);
+  }
+  .evo-slider:hover::-moz-range-thumb {
+    background: var(--accent-hover);
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .evo-pressable {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  .evo-pressable:active:not(:disabled) {
+    transform: none;
+  }
+  .evo-drawer {
+    transition: opacity 150ms ease;
+  }
+  .evo-inspector {
+    transition: opacity 140ms ease;
+    @starting-style {
+      opacity: 0;
+      transform: none;
+    }
+  }
+}
