@@ -1,1 +1,38 @@
+# Dependencies
+node_modules/
 
+# Build outputs
+dist/
+dist-ssr/
+
+# Test & coverage
+.vitest/
+coverage/
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# Environment & local overrides
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
