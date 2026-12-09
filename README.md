@@ -1,4 +1,4 @@
-# EvoLab
+# Evolution Lab
 
 An interactive web application for exploring **evolution, natural selection, predator-prey dynamics, and speciation** in real time. Powered by a deterministic, headless TypeScript simulation engine paired with a dark-microscopy 2D Canvas renderer, live scientific telemetry, and curated guided experiments.
 
