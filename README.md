@@ -39,6 +39,9 @@ An interactive web application for exploring **evolution, natural selection, pre
 
 ## Getting Started
 
+### Download (Windows `.exe`)
+Download the standalone portable executable (`EvolutionLab-*-portable.exe`) from [GitHub Releases](https://github.com/tcan05/EvolutionLab/releases/latest) — no Node.js, npm, or browser setup required. Just double-click to run. *(Because the binary is unsigned, Windows SmartScreen may show "Windows protected your PC" on first launch; click **More info** → **Run anyway**.)*
+
 ### Prerequisites
 - Node.js 22.12+ (Node 24 LTS recommended; see `.nvmrc`) and `npm`
 - Dependencies are declared in `package.json` and locked in `package-lock.json`
@@ -60,6 +63,7 @@ Open `http://localhost:5173` in your browser (`/` redirects to `/sandbox`; switc
 | `npm test` | Run all Vitest unit and architecture tests once |
 | `npm run test:watch` | Run Vitest in watch mode |
 | `npm run typecheck` | Run strict TypeScript type-checking (`tsc -b --noEmit`) |
+| `npm run build:exe` | Build the production bundle and package a standalone Windows portable `.exe` into `release/` |
 
 ---
 
@@ -69,7 +73,10 @@ Open `http://localhost:5173` in your browser (`/` redirects to `/sandbox`; switc
 Evolution Lab/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml            # Typecheck, test, and build CI pipeline
+│       ├── ci.yml            # Typecheck, test, and build CI pipeline
+│       └── release.yml       # Windows portable .exe build & GitHub Release workflow
+├── electron/
+│   └── main.cjs              # Electron desktop shell entry point
 ├── src/
 │   ├── engine/               # Headless deterministic simulation engine (zero DOM/React)
 │   ├── sandbox/              # 2D Canvas organic renderer, camera, trails, handoff, export
