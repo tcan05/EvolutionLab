@@ -3,17 +3,20 @@ export { SeededRng } from './prng.ts';
 export { SpatialHashGrid } from './spatial-grid.ts';
 export { PhylogenyTracker } from './phylogeny.ts';
 export { TelemetryBuffer, computeTraitDistribution } from './telemetry.ts';
-export { createRandomWeights, forwardPass } from './neural-net.ts';
+export { createInitialWeights, createRandomWeights, forwardPass } from './neural-net.ts';
+export { validateSimulationSnapshot, type SnapshotValidationResult } from './snapshot-validation.ts';
 export {
   clampTraits,
   cloneTraits,
   computeEffectiveMaxSpeed,
   computeFoodIntakeMultiplier,
   computeGeneticDistance,
+  computeGeneticDistanceBreakdown,
   computeLocalTemperature,
   computeMaxEnergy,
   computeMetabolicCostPerSecond,
   computeOptimalTemperature,
+  computeSenescenceMultiplier,
   computeThermalStress,
   createRandomGenome,
   reproduceGenome,
@@ -21,6 +24,7 @@ export {
 export {
   clamp,
   clampToArena,
+  computeForwardWallProximity,
   hasLineOfSight,
   normalizeAngleDelta,
   pointInsideObstacle,
@@ -28,14 +32,18 @@ export {
   segmentIntersectsAabb,
 } from './geometry.ts';
 export {
+  CARNIVORE_FOV_HALF_ARC,
+  CARRION_RADIUS,
   DIET_CARNIVORE,
   DIET_HERBIVORE,
   FIXED_DT,
+  FOCUS_CARRION,
   FOCUS_FOOD,
   FOCUS_NONE,
   FOCUS_PREDATOR,
   FOCUS_PREY,
   FOOD_RADIUS,
+  HERBIVORE_FOV_HALF_ARC,
   NN_HIDDEN_COUNT,
   NN_INPUT_COUNT,
   NN_OUTPUT_COUNT,
@@ -48,6 +56,7 @@ export {
   type CladeNode,
   type DietCode,
   type DietType,
+  type DivergenceReason,
   type EnvironmentState,
   type FocusKind,
   type FoodPatch,
@@ -57,7 +66,9 @@ export {
   type RenderView,
   type ReproductionMode,
   type RngState,
+  type RuntimeConfigPatch,
   type SerializedAgent,
+  type SerializedCarrion,
   type SerializedClade,
   type SerializedFood,
   type SimulationConfig,

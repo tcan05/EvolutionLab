@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { AnalyticsState } from '../../sandbox/sandbox-controller.ts';
 import { CloseIcon, DownloadIcon } from './Icons.tsx';
 import { PhylogenyTree } from './PhylogenyTree.tsx';
@@ -14,6 +14,8 @@ interface TelemetryPanelProps {
   onClose: () => void;
   onHoverClade: (id: number | null) => void;
   onTogglePinClade: (id: number | null) => void;
+  onLocateClade?: (id: number) => void;
+  onOpenTreeModal?: () => void;
   onExportCsv: () => void;
   onExportJson: () => void;
 }
@@ -31,21 +33,31 @@ export function TelemetryPanel({
   onClose,
   onHoverClade,
   onTogglePinClade,
+  onLocateClade,
+  onOpenTreeModal,
   onExportCsv,
   onExportJson,
 }: TelemetryPanelProps) {
   const [activeTab, setActiveTab] = useState<TelemetryTab>('population');
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const latestSample =
     analytics.samples.length > 0 ? analytics.samples[analytics.samples.length - 1] : null;
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
     if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      setActiveTab(TABS[(idx + 1) % TABS.length].id);
+      nextIdx = (idx + 1) % TABS.length;
     } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      setActiveTab(TABS[(idx - 1 + TABS.length) % TABS.length].id);
+      nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = TABS.length - 1;
     }
+    if (nextIdx === null) return;
+    e.preventDefault();
+    setActiveTab(TABS[nextIdx].id);
+    tabRefs.current[nextIdx]?.focus();
   };
 
   return (
@@ -65,6 +77,9 @@ export function TelemetryPanel({
               return (
                 <button
                   key={id}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
                   role="tab"
                   type="button"
                   aria-selected={selected}
@@ -138,6 +153,8 @@ export function TelemetryPanel({
             inspectedCladeLiveTraits={analytics.inspectedCladeLiveTraits}
             onHoverClade={onHoverClade}
             onTogglePinClade={onTogglePinClade}
+            onLocateClade={onLocateClade}
+            onRequestExpand={onOpenTreeModal}
           />
         )}
       </div>

@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react';
+import type { EnvironmentState, RuntimeConfigPatch } from '../../engine/index.ts';
 import type {
   SandboxHudState,
   SpeedMultiplier,
   VisualToggles,
 } from '../../sandbox/sandbox-controller.ts';
-import { CloseIcon, PauseIcon, PlayIcon, ResetIcon, StepIcon } from './Icons.tsx';
+import {
+  CloseIcon,
+  PauseIcon,
+  PlayIcon,
+  ResetIcon,
+  StepIcon,
+} from './Icons.tsx';
 
 interface ControlDrawerProps {
   open: boolean;
@@ -15,12 +22,8 @@ interface ControlDrawerProps {
   onReset: (seed?: number) => void;
   onSetSpeed: (speed: SpeedMultiplier) => void;
   onSetInitialPopulation: (herbivores: number, carnivores: number) => void;
-  onSetEnvironment: (patch: {
-    temperature?: number;
-    foodRegenMultiplier?: number;
-    mutationRateMultiplier?: number;
-    mutationStrengthMultiplier?: number;
-  }) => void;
+  onSetEnvironment: (patch: Partial<EnvironmentState>) => void;
+  onUpdateRuntimeConfig: (patch: RuntimeConfigPatch) => void;
   onToggleFamine: () => void;
   onToggleHeatWave: () => void;
   onToggleIceAge: () => void;
@@ -49,6 +52,7 @@ export function ControlDrawer({
   onSetSpeed,
   onSetInitialPopulation,
   onSetEnvironment,
+  onUpdateRuntimeConfig,
   onToggleFamine,
   onToggleHeatWave,
   onToggleIceAge,
@@ -74,7 +78,7 @@ export function ControlDrawer({
       id="sandbox-control-drawer"
       aria-label="Simulation controls"
       inert={!open ? true : undefined}
-      className={`evo-drawer evo-scroll fixed top-12 right-0 bottom-0 z-30 w-80 max-w-[92vw] overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]/97 p-4 shadow-2xl ${
+      className={`evo-drawer evo-scroll overscroll-contain fixed top-12 right-0 bottom-0 z-30 w-80 max-w-[92vw] overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]/97 p-4 shadow-2xl ${
         open ? 'translate-x-0' : 'translate-x-full'
       }`}
     >
@@ -121,7 +125,10 @@ export function ControlDrawer({
 
             <button
               type="button"
-              onClick={() => onReset(validSeed)}
+              onClick={() => {
+                setSeedInput(String(validSeed));
+                onReset(validSeed);
+              }}
               aria-label="Reset simulation"
               className="evo-pressable evo-surface-btn inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-2 text-xs font-medium text-[var(--text-primary)]"
             >
@@ -158,6 +165,7 @@ export function ControlDrawer({
             className="mt-3 flex items-end gap-2"
             onSubmit={(e) => {
               e.preventDefault();
+              setSeedInput(String(validSeed));
               onReset(validSeed);
             }}
           >
@@ -167,11 +175,11 @@ export function ControlDrawer({
               </label>
               <input
                 id="sim-seed-input"
-                type="number"
-                min={0}
-                step={1}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
                 value={seedInput}
-                onChange={(e) => setSeedInput(e.target.value)}
+                onChange={(e) => setSeedInput(e.target.value.replace(/\D/g, ''))}
                 className="evo-mono mt-1 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-base sm:text-xs text-[var(--text-primary)]"
               />
             </div>
@@ -233,6 +241,80 @@ export function ControlDrawer({
                 onChange={(e) =>
                   onSetEnvironment({
                     mutationStrengthMultiplier: Number.parseFloat(e.target.value),
+                  })
+                }
+                className="evo-slider mt-1.5"
+              />
+            </div>
+
+            <div>
+              <span className="text-xs text-[var(--text-secondary)]">Reproduction</span>
+              <div role="group" aria-label="Reproduction mode" className="mt-1.5 grid grid-cols-2 gap-1">
+                {(['asexual', 'sexual'] as const).map((mode) => {
+                  const active = hud.reproductionMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onUpdateRuntimeConfig({ reproductionMode: mode })}
+                      className={`evo-pressable rounded-md border py-1 text-xs font-medium capitalize ${
+                        active
+                          ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] evo-surface-btn'
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="diet-mut-slider" className="text-[var(--text-secondary)]">
+                  Diet Mutation Chance
+                </label>
+                <span className="evo-mono text-[var(--text-primary)]">
+                  {(hud.dietMutationChance * 100).toFixed(1)}%
+                </span>
+              </div>
+              <input
+                id="diet-mut-slider"
+                type="range"
+                min={0}
+                max={0.1}
+                step={0.005}
+                value={hud.dietMutationChance}
+                onChange={(e) =>
+                  onUpdateRuntimeConfig({
+                    dietMutationChance: Number.parseFloat(e.target.value),
+                  })
+                }
+                className="evo-slider mt-1.5"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="speciation-thresh-slider" className="text-[var(--text-secondary)]">
+                  Speciation Threshold
+                </label>
+                <span className="evo-mono text-[var(--text-primary)]">
+                  {hud.speciationThreshold.toFixed(2)}
+                </span>
+              </div>
+              <input
+                id="speciation-thresh-slider"
+                type="range"
+                min={0.12}
+                max={0.5}
+                step={0.02}
+                value={hud.speciationThreshold}
+                onChange={(e) =>
+                  onUpdateRuntimeConfig({
+                    speciationThreshold: Number.parseFloat(e.target.value),
                   })
                 }
                 className="evo-slider mt-1.5"
@@ -344,6 +426,101 @@ export function ControlDrawer({
                 }
                 className="evo-slider mt-1.5"
               />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="climate-grad-slider" className="text-[var(--text-secondary)]">
+                  Climate Gradient (W ↔ E)
+                </label>
+                <span className="evo-mono text-[var(--text-primary)]">
+                  {hud.environment.temperatureGradient >= 0 ? '+' : ''}
+                  {hud.environment.temperatureGradient.toFixed(2)}
+                </span>
+              </div>
+              <input
+                id="climate-grad-slider"
+                type="range"
+                min={-0.5}
+                max={0.5}
+                step={0.05}
+                value={hud.environment.temperatureGradient}
+                onChange={(e) =>
+                  onSetEnvironment({ temperatureGradient: Number.parseFloat(e.target.value) })
+                }
+                className="evo-slider mt-1.5"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="food-grad-slider" className="text-[var(--text-secondary)]">
+                  Food Gradient (W ↔ E)
+                </label>
+                <span className="evo-mono text-[var(--text-primary)]">
+                  {hud.environment.foodGradient >= 0 ? '+' : ''}
+                  {hud.environment.foodGradient.toFixed(2)}
+                </span>
+              </div>
+              <input
+                id="food-grad-slider"
+                type="range"
+                min={-1}
+                max={1}
+                step={0.05}
+                value={hud.environment.foodGradient}
+                onChange={(e) =>
+                  onSetEnvironment({ foodGradient: Number.parseFloat(e.target.value) })
+                }
+                className="evo-slider mt-1.5"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                aria-pressed={hud.environment.senescenceEnabled}
+                onClick={() =>
+                  onSetEnvironment({ senescenceEnabled: !hud.environment.senescenceEnabled })
+                }
+                className={`evo-pressable rounded-md border px-2 py-1 text-[11px] font-medium ${
+                  hud.environment.senescenceEnabled
+                    ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] evo-surface-btn'
+                }`}
+              >
+                Aging
+              </button>
+              <button
+                type="button"
+                aria-pressed={hud.environment.carrionEnabled}
+                onClick={() =>
+                  onSetEnvironment({ carrionEnabled: !hud.environment.carrionEnabled })
+                }
+                className={`evo-pressable rounded-md border px-2 py-1 text-[11px] font-medium ${
+                  hud.environment.carrionEnabled
+                    ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] evo-surface-btn'
+                }`}
+              >
+                Carrion
+              </button>
+              <button
+                type="button"
+                aria-pressed={hud.allowCarnivoreCannibalism}
+                onClick={() =>
+                  onUpdateRuntimeConfig({
+                    allowCarnivoreCannibalism: !hud.allowCarnivoreCannibalism,
+                  })
+                }
+                className={`evo-pressable rounded-md border px-2 py-1 text-[11px] font-medium ${
+                  hud.allowCarnivoreCannibalism
+                    ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] evo-surface-btn'
+                }`}
+              >
+                Cannibal
+              </button>
             </div>
 
             <div className="grid grid-cols-2 gap-1.5 pt-1">

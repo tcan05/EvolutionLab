@@ -3,31 +3,62 @@ import {
   NN_INPUT_COUNT,
   NN_OUTPUT_COUNT,
   type BrainActivations,
+  type DietType,
 } from '../../engine/index.ts';
 
 interface BrainDiagramProps {
+  diet: DietType;
   weights: Float32Array;
   activations: BrainActivations | null;
 }
 
-const INPUT_LABELS = ['Food ∠', 'Food d', 'Pred ∠', 'Pred d', 'Prey ∠', 'Prey d', 'Energy', 'Temp'];
-const OUTPUT_LABELS = ['Turn', 'Thrust', 'Reprod'];
+const HERBIVORE_INPUT_LABELS = [
+  'Food ∠',
+  'Food d',
+  'Pred ∠',
+  'Pred d',
+  'Peer ∠',
+  'Peer d',
+  'RelSz',
+  'Energy',
+  'Temp',
+  'Wall',
+  'Mem A',
+  'Mem B',
+];
 
-const INPUT_X = 62;
-const HIDDEN_X = 142;
-const OUTPUT_X = 212;
-const WEIGHT_THRESHOLD = 0.18;
+const CARNIVORE_INPUT_LABELS = [
+  'Carr ∠',
+  'Carr d',
+  'Rival ∠',
+  'Rival d',
+  'Prey ∠',
+  'Prey d',
+  'Edge',
+  'Energy',
+  'Temp',
+  'Wall',
+  'Mem A',
+  'Mem B',
+];
+
+const OUTPUT_LABELS = ['Turn', 'Thrust', 'Reprod', 'Lunge'];
+
+const INPUT_X = 64;
+const HIDDEN_X = 148;
+const OUTPUT_X = 222;
+const WEIGHT_THRESHOLD = 0.22;
 
 function inputY(i: number): number {
-  return 14 + i * 19.5;
+  return 13 + i * 17;
 }
 
 function hiddenY(h: number): number {
-  return 14 + h * 19.5;
+  return 13 + h * 17;
 }
 
 function outputY(o: number): number {
-  return 38 + o * 45;
+  return 34 + o * 48;
 }
 
 function nodeColor(act: number): string {
@@ -41,14 +72,15 @@ function nodeColor(act: number): string {
 function edgeColor(weight: number, srcAct: number): string {
   const wNorm = Math.min(1, Math.abs(weight) / 2.2);
   const aNorm = 0.35 + 0.65 * Math.min(1, Math.abs(srcAct));
-  const alpha = (0.12 + 0.62 * wNorm * aNorm).toFixed(2);
+  const alpha = (0.1 + 0.62 * wNorm * aNorm).toFixed(2);
   return weight >= 0 ? `rgba(56, 211, 153, ${alpha})` : `rgba(248, 113, 113, ${alpha})`;
 }
 
-export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
+export function BrainDiagram({ diet, weights, activations }: BrainDiagramProps) {
   const inputs = activations?.inputs;
   const hidden = activations?.hidden;
   const outputs = activations?.outputs;
+  const inputLabels = diet === 'carnivore' ? CARNIVORE_INPUT_LABELS : HERBIVORE_INPUT_LABELS;
 
   const edges: Array<{
     key: string;
@@ -73,7 +105,7 @@ export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
         x2: HIDDEN_X,
         y2,
         stroke: edgeColor(w, inputs ? inputs[i] : 0.4),
-        width: 0.7 + Math.min(1.6, Math.abs(w) * 0.65),
+        width: 0.65 + Math.min(1.5, Math.abs(w) * 0.6),
       });
     }
   }
@@ -92,19 +124,18 @@ export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
         x2: OUTPUT_X,
         y2,
         stroke: edgeColor(w, hidden ? hidden[h] : 0.4),
-        width: 0.7 + Math.min(1.6, Math.abs(w) * 0.65),
+        width: 0.65 + Math.min(1.5, Math.abs(w) * 0.6),
       });
     }
   }
 
   return (
     <svg
-      viewBox="0 0 264 166"
+      viewBox="0 0 278 214"
       role="img"
       aria-label="Live neural network topology and node activations"
       className="w-full h-auto select-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-void)]/75"
     >
-      {/* Synaptic edges */}
       <g>
         {edges.map((e) => (
           <line
@@ -119,9 +150,8 @@ export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
         ))}
       </g>
 
-      {/* Input layer */}
       <g>
-        {INPUT_LABELS.map((label, i) => {
+        {inputLabels.map((label, i) => {
           const y = inputY(i);
           const act = inputs ? inputs[i] : 0;
           return (
@@ -132,14 +162,14 @@ export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
                 textAnchor="end"
                 fill="var(--text-muted)"
                 className="evo-mono"
-                fontSize="8.5"
+                fontSize="8"
               >
                 {label}
               </text>
               <circle
                 cx={INPUT_X}
                 cy={y}
-                r={4.2}
+                r={3.8}
                 fill={nodeColor(act)}
                 stroke="var(--border-strong)"
                 strokeWidth="1"
@@ -149,7 +179,6 @@ export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
         })}
       </g>
 
-      {/* Hidden layer */}
       <g>
         {Array.from({ length: NN_HIDDEN_COUNT }, (_, h) => {
           const y = hiddenY(h);
@@ -159,7 +188,7 @@ export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
               key={`h-${h}`}
               cx={HIDDEN_X}
               cy={y}
-              r={4.4}
+              r={4}
               fill={nodeColor(act)}
               stroke="var(--border-strong)"
               strokeWidth="1"
@@ -168,7 +197,6 @@ export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
         })}
       </g>
 
-      {/* Output layer */}
       <g>
         {OUTPUT_LABELS.map((label, o) => {
           const y = outputY(o);
@@ -178,7 +206,7 @@ export function BrainDiagram({ weights, activations }: BrainDiagramProps) {
               <circle
                 cx={OUTPUT_X}
                 cy={y}
-                r={5.2}
+                r={5}
                 fill={nodeColor(act)}
                 stroke="var(--accent-text)"
                 strokeWidth="1.1"

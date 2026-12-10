@@ -1,28 +1,26 @@
 import type { SandboxHudState } from '../../sandbox/sandbox-controller.ts';
-import { ChartIcon, FitIcon, SlidersIcon, ZoomInIcon, ZoomOutIcon } from './Icons.tsx';
+import {
+  SlidersIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
+} from './Icons.tsx';
 
 interface HudOverlayProps {
   hud: SandboxHudState;
   drawerOpen: boolean;
-  analyticsOpen: boolean;
   onToggleDrawer: () => void;
-  onToggleAnalytics: () => void;
   onClearPinnedClade: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
-  onResetCamera: () => void;
 }
 
 export function HudOverlay({
   hud,
   drawerOpen,
-  analyticsOpen,
   onToggleDrawer,
-  onToggleAnalytics,
   onClearPinnedClade,
   onZoomIn,
   onZoomOut,
-  onResetCamera,
 }: HudOverlayProps) {
   const isFamine = hud.environment.foodRegenMultiplier < 0.5;
   const isHeatWave = hud.environment.temperature >= 0.85;
@@ -32,8 +30,10 @@ export function HudOverlay({
     <>
       {/* Top-left scientific telemetry readout */}
       <div
-        className={`pointer-events-none fixed top-15 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[calc(100vw-214px)] ${
-          drawerOpen ? 'sm:max-w-[calc(100vw-680px)]' : 'sm:max-w-[calc(100vw-370px)]'
+        className={`pointer-events-none fixed top-15 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[calc(100vw-130px)] ${
+          drawerOpen
+            ? 'sm:max-w-[calc(100vw-460px)] md:max-w-[calc(100vw-590px)]'
+            : 'sm:max-w-[calc(100vw-270px)]'
         }`}
       >
         <div
@@ -143,7 +143,9 @@ export function HudOverlay({
           drawerOpen ? 'sm:-translate-x-80' : 'translate-x-0'
         }`}
       >
-        <div className="hidden sm:flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 p-0.5 shadow-lg">
+        <div
+          className={`${drawerOpen ? 'hidden md:flex' : 'hidden sm:flex'} items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 p-0.5 shadow-lg`}
+        >
           <button
             type="button"
             onClick={onZoomOut}
@@ -163,30 +165,7 @@ export function HudOverlay({
           >
             <ZoomInIcon className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={onResetCamera}
-            aria-label="Fit arena to view"
-            className="evo-pressable evo-surface-btn rounded-md p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <FitIcon className="h-4 w-4" />
-          </button>
         </div>
-
-        <button
-          type="button"
-          onClick={onToggleAnalytics}
-          aria-expanded={analyticsOpen}
-          aria-controls="sandbox-telemetry-panel"
-          className={`evo-pressable inline-flex items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-1.5 text-xs font-medium shadow-lg ${
-            analyticsOpen
-              ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]'
-              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 text-[var(--text-primary)] evo-surface-btn'
-          }`}
-        >
-          <ChartIcon className="h-4 w-4 text-[var(--accent-text)]" />
-          <span>Analytics</span>
-        </button>
 
         <button
           type="button"

@@ -1,5 +1,6 @@
 export const FIXED_DT = 1 / 60;
 export const FOOD_RADIUS = 3;
+export const CARRION_RADIUS = 3.5;
 
 export const DIET_HERBIVORE = 0 as const;
 export const DIET_CARNIVORE = 1 as const;
@@ -8,15 +9,21 @@ export const FOCUS_NONE = 0 as const;
 export const FOCUS_FOOD = 1 as const;
 export const FOCUS_PREDATOR = 2 as const;
 export const FOCUS_PREY = 3 as const;
+export const FOCUS_CARRION = 4 as const;
+
+export const HERBIVORE_FOV_HALF_ARC = (100 * Math.PI) / 180;
+export const CARNIVORE_FOV_HALF_ARC = (60 * Math.PI) / 180;
 
 export type DietCode = typeof DIET_HERBIVORE | typeof DIET_CARNIVORE;
 export type FocusKind =
   | typeof FOCUS_NONE
   | typeof FOCUS_FOOD
   | typeof FOCUS_PREDATOR
-  | typeof FOCUS_PREY;
+  | typeof FOCUS_PREY
+  | typeof FOCUS_CARRION;
 export type DietType = 'herbivore' | 'carnivore';
 export type ReproductionMode = 'asexual' | 'sexual';
+export type DivergenceReason = 'root' | 'traits' | 'neural' | 'diet';
 
 export type TraitName =
   | 'speed'
@@ -44,14 +51,14 @@ export const TRAIT_BOUNDS: Record<TraitName, { readonly min: number; readonly ma
   mutationStrength: { min: 0.02, max: 0.4 },
 };
 
-export const NN_INPUT_COUNT = 8;
-export const NN_HIDDEN_COUNT = 8;
-export const NN_OUTPUT_COUNT = 3;
+export const NN_INPUT_COUNT = 12;
+export const NN_HIDDEN_COUNT = 12;
+export const NN_OUTPUT_COUNT = 4;
 export const NN_WEIGHT_COUNT =
   NN_INPUT_COUNT * NN_HIDDEN_COUNT +
   NN_HIDDEN_COUNT +
   NN_HIDDEN_COUNT * NN_OUTPUT_COUNT +
-  NN_OUTPUT_COUNT; // 64 + 8 + 24 + 3 = 99
+  NN_OUTPUT_COUNT; // 144 + 12 + 48 + 4 = 208
 
 export interface PhysicalTraits {
   speed: number;
@@ -89,6 +96,8 @@ export interface EnvironmentState {
   mutationStrengthMultiplier: number;
   temperatureGradient: number;
   foodGradient: number;
+  senescenceEnabled: boolean;
+  carrionEnabled: boolean;
 }
 
 export interface SimulationConfig {
@@ -98,6 +107,7 @@ export interface SimulationConfig {
   cellSize: number;
   maxAgents: number;
   maxFood: number;
+  maxCarrion: number;
   initialHerbivores: number;
   initialCarnivores: number;
   initialFood: number;
@@ -116,11 +126,25 @@ export interface SimulationConfig {
   predationTransferEfficiency: number;
   attackCooldownSeconds: number;
   allowCarnivoreCannibalism: boolean;
+  senescenceEnabled: boolean;
+  senescenceAgeTicks: number;
+  carrionEnabled: boolean;
+  carrionDecayPerSecond: number;
+  carrionEnergyRatio: number;
   minPopulationFloor: number;
   telemetryIntervalTicks: number;
   telemetryMaxSamples: number;
   histogramBins: number;
 }
+
+export type RuntimeConfigPatch = Pick<
+  Partial<SimulationConfig>,
+  | 'reproductionMode'
+  | 'dietMutationChance'
+  | 'allowCarnivoreCannibalism'
+  | 'speciationThreshold'
+  | 'matingCompatibilityThreshold'
+>;
 
 export function createDefaultConfig(overrides?: Partial<SimulationConfig>): SimulationConfig {
   return {
@@ -130,6 +154,7 @@ export function createDefaultConfig(overrides?: Partial<SimulationConfig>): Simu
     cellSize: 64,
     maxAgents: 512,
     maxFood: 600,
+    maxCarrion: 300,
     initialHerbivores: 40,
     initialCarnivores: 8,
     initialFood: 180,
@@ -148,6 +173,11 @@ export function createDefaultConfig(overrides?: Partial<SimulationConfig>): Simu
     predationTransferEfficiency: 0.7,
     attackCooldownSeconds: 0.5,
     allowCarnivoreCannibalism: false,
+    senescenceEnabled: false,
+    senescenceAgeTicks: 2400,
+    carrionEnabled: false,
+    carrionDecayPerSecond: 1.6,
+    carrionEnergyRatio: 0.38,
     minPopulationFloor: 0,
     telemetryIntervalTicks: 30,
     telemetryMaxSamples: 2000,
@@ -178,6 +208,11 @@ export interface RenderView {
   readonly foodX: Float32Array;
   readonly foodY: Float32Array;
   readonly foodEnergy: Float32Array;
+  readonly carrionCount: number;
+  readonly carrionX: Float32Array;
+  readonly carrionY: Float32Array;
+  readonly carrionEnergy: Float32Array;
+  readonly carrionMaxEnergy: Float32Array;
   readonly obstacles: readonly Obstacle[];
   readonly environment: Readonly<EnvironmentState>;
 }
@@ -247,6 +282,9 @@ export interface CladeNode {
   readonly extinctionTick: number | null;
   readonly currentPopulation: number;
   readonly peakPopulation: number;
+  readonly totalBorn: number;
+  readonly divergenceReason: DivergenceReason;
+  readonly divergenceDistance: number;
   readonly founderTraits: PhysicalTraits;
 }
 
@@ -273,12 +311,20 @@ export interface SerializedAgent {
   readonly diet: DietType;
   readonly traits: PhysicalTraits;
   readonly weights: number[];
+  readonly memory?: [number, number];
 }
 
 export interface SerializedFood {
   readonly x: number;
   readonly y: number;
   readonly energy: number;
+}
+
+export interface SerializedCarrion {
+  readonly x: number;
+  readonly y: number;
+  readonly energy: number;
+  readonly maxEnergy: number;
 }
 
 export interface SerializedClade {
@@ -290,12 +336,15 @@ export interface SerializedClade {
   readonly extinctionTick: number | null;
   readonly currentPopulation: number;
   readonly peakPopulation: number;
+  readonly totalBorn?: number;
+  readonly divergenceReason?: DivergenceReason;
+  readonly divergenceDistance?: number;
   readonly founderTraits: PhysicalTraits;
   readonly founderWeights: number[];
 }
 
 export interface SimulationSnapshot {
-  readonly version: 1;
+  readonly version: 2;
   readonly config: SimulationConfig;
   readonly tick: number;
   readonly nextAgentId: number;
@@ -309,6 +358,7 @@ export interface SimulationSnapshot {
   readonly foodPatches: FoodPatch[];
   readonly agents: SerializedAgent[];
   readonly foods: SerializedFood[];
+  readonly carrions: SerializedCarrion[];
   readonly nextCladeId: number;
   readonly clades: SerializedClade[];
   readonly telemetry: TelemetrySample[];

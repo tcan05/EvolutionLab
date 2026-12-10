@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FOCUS_CARRION,
   FOCUS_FOOD,
   FOCUS_NONE,
-  SimulationEngine,
+  FOCUS_PREY,
+  NN_HIDDEN_COUNT,
+  NN_INPUT_COUNT,
+  NN_OUTPUT_COUNT,
   NN_WEIGHT_COUNT,
-  createRandomGenome,
   SeededRng,
+  SimulationEngine,
+  createRandomGenome,
+  validateSimulationSnapshot,
   type Genome,
   type PhysicalTraits,
 } from '../index.ts';
@@ -31,17 +37,26 @@ function makeGenome(
 }
 
 /**
- * Configures output bias weights so turnRate=0, thrust=high/low, reproduceImpulse=high/low.
- * Weight layout: [8*8=64 hidden W] + [8 hidden b] + [8*3=24 out W] + [3 out b]
+ * Configures output bias weights so turnRate=0, thrust, reproduceImpulse, lungeImpulse match options.
+ * Weight layout: [12*13=156 hidden] + [4*(12+1)=52 out]
  */
 function makeSteeredGenome(
   diet: 'herbivore' | 'carnivore',
-  options: { turnBias?: number; thrustBias?: number; reproduceBias?: number; traitOverrides?: Partial<PhysicalTraits> },
+  options: {
+    turnBias?: number;
+    thrustBias?: number;
+    reproduceBias?: number;
+    lungeBias?: number;
+    traitOverrides?: Partial<PhysicalTraits>;
+  },
 ): Genome {
   const genome = makeGenome(diet, options.traitOverrides, 0);
-  genome.weights[NN_WEIGHT_COUNT - 3] = options.turnBias ?? 0;
-  genome.weights[NN_WEIGHT_COUNT - 2] = options.thrustBias ?? 0;
-  genome.weights[NN_WEIGHT_COUNT - 1] = options.reproduceBias ?? -5;
+  const outBase = NN_HIDDEN_COUNT * (NN_INPUT_COUNT + 1);
+  const stride = NN_HIDDEN_COUNT + 1;
+  genome.weights[outBase + 0 * stride + NN_HIDDEN_COUNT] = options.turnBias ?? 0;
+  genome.weights[outBase + 1 * stride + NN_HIDDEN_COUNT] = options.thrustBias ?? 0;
+  genome.weights[outBase + 2 * stride + NN_HIDDEN_COUNT] = options.reproduceBias ?? -5;
+  genome.weights[outBase + 3 * stride + NN_HIDDEN_COUNT] = options.lungeBias ?? -5;
   return genome;
 }
 
@@ -298,10 +313,12 @@ describe('SimulationEngine', () => {
     losEngine.addObstacle({ x: 180, y: 0, width: 20, height: 220 });
 
     // Weight hidden[0] = input[0] (foodAngle) -> out[0] = hidden[0] (turnRate)
-    const seeker = makeGenome('herbivore', { visionRange: 250, size: 8, speed: 80 }, 0);
+    const seeker = makeSteeredGenome('herbivore', {
+      thrustBias: -5,
+      traitOverrides: { visionRange: 250, size: 8, speed: 80 },
+    });
     seeker.weights[0] = 3.0; // input[0] -> hidden[0]
-    seeker.weights[8 * 8 + 8] = 3.0; // hidden[0] -> output[0] (turnRate)
-    seeker.weights[NN_WEIGHT_COUNT - 2] = -5; // low thrust
+    seeker.weights[NN_HIDDEN_COUNT * (NN_INPUT_COUNT + 1)] = 3.0; // hidden[0] -> output[0] (turnRate)
 
     const seekerId = losEngine.spawnAgent({
       x: 150,
@@ -602,9 +619,9 @@ describe('SimulationEngine', () => {
     engine.setWatchedAgent(parentId);
     const initialBrain = engine.getWatchedBrainActivations();
     expect(initialBrain).not.toBeNull();
-    expect(initialBrain!.inputs).toHaveLength(8);
-    expect(initialBrain!.hidden).toHaveLength(8);
-    expect(initialBrain!.outputs).toHaveLength(3);
+    expect(initialBrain!.inputs).toHaveLength(NN_INPUT_COUNT);
+    expect(initialBrain!.hidden).toHaveLength(NN_HIDDEN_COUNT);
+    expect(initialBrain!.outputs).toHaveLength(NN_OUTPUT_COUNT);
     expect(initialBrain!.inputs[1]).toBeGreaterThan(0); // food proximity detected immediately
 
     engine.step(1);
@@ -725,5 +742,233 @@ describe('SimulationEngine', () => {
     expect(carnRoot.parentId).toBeNull();
     expect(carnRoot.currentPopulation).toBe(6);
     expect(carnRoot.peakPopulation).toBe(6);
+  });
+
+  it('enforces forward FOV blind spots and detects forward walls in neural input 9', () => {
+    const engine = new SimulationEngine({
+      seed: 88,
+      arenaWidth: 400,
+      arenaHeight: 300,
+      initialHerbivores: 0,
+      initialCarnivores: 0,
+      initialFood: 0,
+      foodBaseRegenPerSecond: 0,
+    });
+
+    // Carnivore facing +X (heading 0) with prey directly behind (-X, outside 120° FOV and outside close-sense)
+    const hunterId = engine.spawnAgent({
+      x: 200,
+      y: 150,
+      heading: 0,
+      energy: 90,
+      genome: makeSteeredGenome('carnivore', {
+        thrustBias: -5,
+        traitOverrides: { visionRange: 180, size: 10 },
+      }),
+    })!;
+    engine.spawnAgent({
+      x: 130,
+      y: 150,
+      heading: 0,
+      energy: 60,
+      genome: makeSteeredGenome('herbivore', { thrustBias: -5 }),
+    });
+
+    engine.setWatchedAgent(hunterId);
+    const blindBrain = engine.getWatchedBrainActivations()!;
+    expect(blindBrain.inputs[5]).toBe(0); // prey behind is outside FOV
+
+    // Prey ahead (+X) is inside FOV and focused
+    engine.spawnAgent({
+      x: 270,
+      y: 150,
+      heading: 0,
+      energy: 60,
+      genome: makeSteeredGenome('herbivore', { thrustBias: -5 }),
+    });
+    engine.setWatchedAgent(hunterId);
+    const seenBrain = engine.getWatchedBrainActivations()!;
+    expect(seenBrain.inputs[5]).toBeGreaterThan(0);
+    expect(engine.getAgentSnapshot(hunterId)!.focusKind).toBe(FOCUS_PREY);
+
+    // Wall proximity test: facing close to right wall (x=370 of 400)
+    const wallWatcherId = engine.spawnAgent({
+      x: 370,
+      y: 150,
+      heading: 0,
+      energy: 80,
+      genome: makeSteeredGenome('herbivore', { thrustBias: -5, traitOverrides: { visionRange: 120 } }),
+    })!;
+    engine.setWatchedAgent(wallWatcherId);
+    const wallBrain = engine.getWatchedBrainActivations()!;
+    expect(wallBrain.inputs[9]).toBeGreaterThan(0.6);
+  });
+
+  it('supports senescence drag, carrion drops on natural death, scavenging, and decay', () => {
+    const engine = new SimulationEngine({
+      seed: 91,
+      arenaWidth: 400,
+      arenaHeight: 300,
+      initialHerbivores: 0,
+      initialCarnivores: 0,
+      initialFood: 0,
+      foodBaseRegenPerSecond: 0,
+      senescenceEnabled: true,
+      senescenceAgeTicks: 10,
+      carrionEnabled: true,
+      carrionDecayPerSecond: 10,
+      carrionEnergyRatio: 0.4,
+    });
+
+    const victimId = engine.spawnAgent({
+      x: 200,
+      y: 150,
+      energy: 2,
+      genome: makeSteeredGenome('herbivore', {
+        thrustBias: -5,
+        traitOverrides: { size: 10, speed: 120, energyEfficiency: 0.2 },
+      }),
+    })!;
+
+    // Step until victim dies naturally -> carrion spawned
+    engine.step(90);
+    expect(engine.getAgentSnapshot(victimId)).toBeNull();
+    const afterDeath = engine.getRenderView();
+    expect(afterDeath.carrionCount).toBe(1);
+
+    // Spawn a carnivore near the carrion to verify FOCUS_CARRION and scavenging
+    const scavengerId = engine.spawnAgent({
+      x: afterDeath.carrionX[0] - 25,
+      y: afterDeath.carrionY[0],
+      heading: 0,
+      energy: 25,
+      genome: makeSteeredGenome('carnivore', {
+        thrustBias: -5,
+        traitOverrides: { visionRange: 150, size: 10 },
+      }),
+    })!;
+    engine.setWatchedAgent(scavengerId);
+    expect(engine.getAgentSnapshot(scavengerId)!.focusKind).toBe(FOCUS_CARRION);
+
+    // Spawn carrion right under scavenger so it feeds
+    engine.spawnCarrion(afterDeath.carrionX[0] - 25, afterDeath.carrionY[0], 30);
+    engine.step(1);
+    expect(engine.getAgentSnapshot(scavengerId)!.energy).toBeGreaterThan(50);
+
+    // Run long enough for leftover carrion to decay completely
+    engine.step(600);
+    expect(engine.getRenderView().carrionCount).toBe(0);
+  });
+
+  it('sustains active carnivores in a realistic sandbox run across hundreds of ticks', () => {
+    const engine = new SimulationEngine({
+      seed: 42,
+      initialHerbivores: 45,
+      initialCarnivores: 8,
+      initialFood: 180,
+      carrionEnabled: true,
+      senescenceEnabled: true,
+    });
+
+    engine.step(600);
+    const view = engine.getRenderView();
+    let carnivores = 0;
+    for (let i = 0; i < view.agentCount; i++) {
+      if (view.agentDiet[i] === 1) carnivores++;
+    }
+    expect(carnivores).toBeGreaterThan(0);
+  });
+
+  it('validates snapshots and applies runtime config patches cleanly', () => {
+    const engine = new SimulationEngine({ seed: 123 });
+    const snap = JSON.parse(JSON.stringify(engine.exportSnapshot()));
+    expect(validateSimulationSnapshot(snap).ok).toBe(true);
+    expect(validateSimulationSnapshot({ version: 1 }).ok).toBe(false);
+    expect(validateSimulationSnapshot('bad').ok).toBe(false);
+
+    engine.updateRuntimeConfig({
+      reproductionMode: 'sexual',
+      dietMutationChance: 0.05,
+      allowCarnivoreCannibalism: true,
+      speciationThreshold: 0.2,
+    });
+    const cfg = engine.getConfig();
+    expect(cfg.reproductionMode).toBe('sexual');
+    expect(cfg.dietMutationChance).toBe(0.05);
+    expect(cfg.allowCarnivoreCannibalism).toBe(true);
+    expect(cfg.speciationThreshold).toBe(0.2);
+
+    // Hardened snapshot validation rejects invalid fields that could crash or inject NaN
+    const badCellSize = structuredClone(snap);
+    badCellSize.config.cellSize = 0;
+    expect(validateSimulationSnapshot(badCellSize).ok).toBe(false);
+
+    const badFood = structuredClone(snap);
+    badFood.foods.push(null);
+    expect(validateSimulationSnapshot(badFood).ok).toBe(false);
+
+    const badAgentEnergy = structuredClone(snap);
+    badAgentEnergy.agents[0].maxEnergy = 0;
+    expect(validateSimulationSnapshot(badAgentEnergy).ok).toBe(false);
+
+    const badWeights = structuredClone(snap);
+    badWeights.agents[0].weights[0] = null;
+    expect(validateSimulationSnapshot(badWeights).ok).toBe(false);
+  });
+
+  it('drops carrion on high-drain senescent natural deaths and compacts fully eaten carrion on the same tick', () => {
+    const engine = new SimulationEngine({
+      seed: 131,
+      arenaWidth: 400,
+      arenaHeight: 300,
+      initialHerbivores: 0,
+      initialCarnivores: 0,
+      initialFood: 0,
+      foodBaseRegenPerSecond: 0,
+      senescenceEnabled: true,
+      senescenceAgeTicks: 10,
+      carrionEnabled: true,
+      carrionDecayPerSecond: 0.1,
+      carrionEnergyRatio: 0.4,
+    });
+
+    // Large, fast, hot-stressed organism drains > 1.5 energy in a single tick without predation
+    engine.setEnvironment({ temperature: 0.99 });
+    engine.spawnAgent({
+      x: 100,
+      y: 150,
+      energy: 1.2,
+      genome: makeSteeredGenome('herbivore', {
+        thrustBias: 5,
+        traitOverrides: { speed: 220, size: 20, visionRange: 250, energyEfficiency: 0.05 },
+      }),
+    });
+
+    engine.step(2);
+    const afterSenescentDeath = engine.getRenderView();
+    expect(afterSenescentDeath.agentCount).toBe(0);
+    expect(afterSenescentDeath.carrionCount).toBe(1);
+
+    // Carnivore eats a small carrion completely -> carrion is compacted on that same tick
+    const eng2 = new SimulationEngine({
+      seed: 132,
+      arenaWidth: 400,
+      arenaHeight: 300,
+      initialHerbivores: 0,
+      initialCarnivores: 0,
+      initialFood: 0,
+      foodBaseRegenPerSecond: 0,
+      carrionEnabled: true,
+      carrionDecayPerSecond: 0.1,
+    });
+    eng2.spawnAgent({
+      x: 200,
+      y: 150,
+      energy: 20,
+      genome: makeSteeredGenome('carnivore', { thrustBias: -5 }),
+    });
+    eng2.spawnCarrion(200, 150, 10);
+    eng2.step(1);
+    expect(eng2.getRenderView().carrionCount).toBe(0);
   });
 });

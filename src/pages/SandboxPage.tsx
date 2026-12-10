@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { ControlDrawer } from '../components/sandbox/ControlDrawer.tsx';
 import { CreatureInspector } from '../components/sandbox/CreatureInspector.tsx';
+import { EvolutionTreeModal } from '../components/sandbox/EvolutionTreeModal.tsx';
 import { ExtinctionOverlay } from '../components/sandbox/ExtinctionOverlay.tsx';
 import { HudOverlay } from '../components/sandbox/HudOverlay.tsx';
 import { TelemetryPanel } from '../components/sandbox/TelemetryPanel.tsx';
 import { ToolStrip } from '../components/sandbox/ToolStrip.tsx';
 import {
+  DEFAULT_VISUAL_TOGGLES,
   SandboxController,
   type AnalyticsState,
   type CanvasTool,
@@ -19,14 +21,19 @@ import {
 const INITIAL_HUD: SandboxHudState = {
   tick: 0,
   fps: 60,
-  isRunning: true,
+  isRunning: false,
   speedMultiplier: 1,
   seed: 42,
   herbivoreCount: 40,
   carnivoreCount: 8,
   foodCount: 180,
+  carrionCount: 0,
   activeClades: 0,
   meanGeneration: 0,
+  reproductionMode: 'asexual',
+  dietMutationChance: 0,
+  allowCarnivoreCannibalism: false,
+  speciationThreshold: 0.35,
   environment: {
     temperature: 0.5,
     foodRegenMultiplier: 1,
@@ -34,13 +41,10 @@ const INITIAL_HUD: SandboxHudState = {
     mutationStrengthMultiplier: 1,
     temperatureGradient: 0,
     foodGradient: 0,
+    senescenceEnabled: true,
+    carrionEnabled: true,
   },
-  visualToggles: {
-    visionCones: false,
-    energyBars: false,
-    neuralFocus: false,
-    trails: true,
-  },
+  visualToggles: { ...DEFAULT_VISUAL_TOGGLES },
   activeTool: 'inspect',
   hasBarrierWall: false,
   obstacleCount: 0,
@@ -82,6 +86,9 @@ export function SandboxPage() {
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   );
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(false);
+  const treeOpenRef = useRef(false);
+  treeOpenRef.current = treeOpen;
 
   useEffect(() => {
     document.title = 'Sandbox — EvoLab';
@@ -117,10 +124,15 @@ export function SandboxPage() {
   }, [analyticsOpen]);
 
   useEffect(() => {
+    controllerRef.current?.setTreeOpen(treeOpen);
+  }, [treeOpen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target;
       if (
-        target instanceof HTMLInputElement ||
+        (target instanceof HTMLInputElement && target.type !== 'range') ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement
       ) {
@@ -130,8 +142,15 @@ export function SandboxPage() {
       if (!ctrl) return;
 
       if (e.code === 'Space') {
+        if (target instanceof Element && target.closest('button, a, [role="tab"]') !== null) {
+          return;
+        }
         e.preventDefault();
         ctrl.togglePlay();
+      } else if (e.key === 't' || e.key === 'T') {
+        setTreeOpen((prev) => !prev);
+      } else if (treeOpenRef.current) {
+        return;
       } else if (e.key === '.') {
         ctrl.stepOnce();
       } else if (e.key === ']') {
@@ -172,13 +191,10 @@ export function SandboxPage() {
       <HudOverlay
         hud={hud}
         drawerOpen={drawerOpen}
-        analyticsOpen={analyticsOpen}
         onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
-        onToggleAnalytics={() => setAnalyticsOpen((prev) => !prev)}
         onClearPinnedClade={() => controllerRef.current?.togglePinnedClade(null)}
         onZoomIn={() => controllerRef.current?.zoomBy(1.25)}
         onZoomOut={() => controllerRef.current?.zoomBy(0.8)}
-        onResetCamera={() => controllerRef.current?.resetCamera()}
       />
 
       {hud.tick > 0 && hud.herbivoreCount + hud.carnivoreCount === 0 && (
@@ -195,6 +211,10 @@ export function SandboxPage() {
           followSelected={hud.followSelected}
           analyticsOpen={analyticsOpen}
           onToggleFollow={() => controllerRef.current?.toggleFollowSelected()}
+          onViewCladeInTree={(cladeId) => {
+            controllerRef.current?.pinClade(cladeId);
+            setTreeOpen(true);
+          }}
           onClose={() => controllerRef.current?.selectAgent(null)}
         />
       )}
@@ -203,7 +223,11 @@ export function SandboxPage() {
         activeTool={hud.activeTool}
         drawerOpen={drawerOpen}
         analyticsOpen={analyticsOpen}
+        treeOpen={treeOpen}
+        activeClades={hud.activeClades}
         onSelectTool={(tool) => controllerRef.current?.setTool(tool)}
+        onToggleAnalytics={() => setAnalyticsOpen((prev) => !prev)}
+        onToggleTree={() => setTreeOpen((prev) => !prev)}
       />
 
       <TelemetryPanel
@@ -213,6 +237,8 @@ export function SandboxPage() {
         onClose={() => setAnalyticsOpen(false)}
         onHoverClade={(id) => controllerRef.current?.setHoveredClade(id)}
         onTogglePinClade={(id) => controllerRef.current?.togglePinnedClade(id)}
+        onLocateClade={(id) => controllerRef.current?.focusClade(id)}
+        onOpenTreeModal={() => setTreeOpen(true)}
         onExportCsv={() => controllerRef.current?.exportCsv()}
         onExportJson={() => controllerRef.current?.exportJson()}
       />
@@ -227,12 +253,31 @@ export function SandboxPage() {
         onSetSpeed={(spd) => controllerRef.current?.setSpeed(spd)}
         onSetInitialPopulation={(h, c) => controllerRef.current?.setInitialPopulation(h, c)}
         onSetEnvironment={(patch) => controllerRef.current?.setEnvironment(patch)}
+        onUpdateRuntimeConfig={(patch) => controllerRef.current?.updateRuntimeConfig(patch)}
         onToggleFamine={() => controllerRef.current?.toggleFamine()}
         onToggleHeatWave={() => controllerRef.current?.toggleHeatWave()}
         onToggleIceAge={() => controllerRef.current?.toggleIceAge()}
         onToggleBarrierWall={() => controllerRef.current?.toggleBarrierWall()}
         onClearObstacles={() => controllerRef.current?.clearObstacles()}
         onSetVisualToggle={(k, v) => controllerRef.current?.setVisualToggle(k, v)}
+      />
+
+      <EvolutionTreeModal
+        open={treeOpen}
+        clades={analytics.clades}
+        currentTick={analytics.currentTick}
+        isRunning={hud.isRunning}
+        onTogglePlay={() => controllerRef.current?.togglePlay()}
+        pinnedCladeId={analytics.pinnedCladeId}
+        hoveredCladeId={analytics.hoveredCladeId}
+        inspectedCladeLiveTraits={analytics.inspectedCladeLiveTraits}
+        onHoverClade={(id) => controllerRef.current?.setHoveredClade(id)}
+        onTogglePinClade={(id) => controllerRef.current?.togglePinnedClade(id)}
+        onLocateClade={(id) => {
+          controllerRef.current?.focusClade(id);
+          setTreeOpen(false);
+        }}
+        onClose={() => setTreeOpen(false)}
       />
     </section>
   );

@@ -1,9 +1,13 @@
 import {
+  CARNIVORE_FOV_HALF_ARC,
+  CARRION_RADIUS,
   DIET_CARNIVORE,
+  FOCUS_CARRION,
   FOCUS_FOOD,
   FOCUS_PREDATOR,
   FOCUS_PREY,
   FOOD_RADIUS,
+  HERBIVORE_FOV_HALF_ARC,
   clamp,
   type Obstacle,
   type RenderView,
@@ -33,7 +37,15 @@ export interface RenderOptions {
 const HUE_BUCKETS = 24;
 const GLOW_STAMP_SIZE = 64;
 const MEMBRANE_POINTS = 10;
-const VISION_HALF_ARC = (65 * Math.PI) / 180;
+
+function thermalTintColor(localTemp: number): string {
+  const delta = localTemp - 0.5;
+  if (Math.abs(delta) <= 0.05) return 'rgba(0, 0, 0, 0)';
+  const alpha = clamp((Math.abs(delta) - 0.05) * 0.36, 0, 0.16);
+  return delta > 0
+    ? `rgba(240, 88, 48, ${alpha.toFixed(3)})`
+    : `rgba(74, 178, 248, ${alpha.toFixed(3)})`;
+}
 
 function createRadialStamp(hue: number, saturation: number, lightness: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
@@ -59,6 +71,7 @@ function createRadialStamp(hue: number, saturation: number, lightness: number): 
 export class OrganicRenderer {
   private readonly glowStamps: HTMLCanvasElement[] = [];
   private readonly foodStamp: HTMLCanvasElement;
+  private readonly carrionStamp: HTMLCanvasElement;
   private readonly membraneX = new Float32Array(MEMBRANE_POINTS);
   private readonly membraneY = new Float32Array(MEMBRANE_POINTS);
 
@@ -68,6 +81,7 @@ export class OrganicRenderer {
       this.glowStamps.push(createRadialStamp(hue, 82, 62));
     }
     this.foodStamp = createRadialStamp(86, 78, 66);
+    this.carrionStamp = createRadialStamp(22, 85, 58);
   }
 
   render(
@@ -104,10 +118,13 @@ export class OrganicRenderer {
     }
 
     this.drawFood(ctx, view);
+    if (view.carrionCount > 0) {
+      this.drawCarrion(ctx, view);
+    }
     this.drawOrganisms(ctx, view, opts);
 
     if (opts.energyBars) {
-      this.drawEnergyBars(ctx, view);
+      this.drawEnergyBars(ctx, view, opts.highlightedCladeId);
     }
     if (opts.selectedAgentId !== null) {
       this.drawSelectionReticle(ctx, view, opts.selectedAgentId, opts.animTimeSeconds);
@@ -151,30 +168,17 @@ export class OrganicRenderer {
     ctx.stroke();
 
     // Climate Shift thermal tint (uniform or spatial left-to-right gradient)
+    const temp = view.environment.temperature;
     const tempGrad = view.environment.temperatureGradient;
-    const tempDelta = view.environment.temperature - 0.5;
     if (Math.abs(tempGrad) > 0.05) {
-      const leftAlpha = clamp((Math.abs(tempGrad) - 0.05) * 0.38, 0, 0.16);
       const grad = ctx.createLinearGradient(0, 0, aw, 0);
-      const leftColor =
-        tempGrad < 0
-          ? `rgba(240, 88, 48, ${leftAlpha.toFixed(3)})`
-          : `rgba(74, 178, 248, ${leftAlpha.toFixed(3)})`;
-      const rightColor =
-        tempGrad < 0
-          ? `rgba(74, 178, 248, ${leftAlpha.toFixed(3)})`
-          : `rgba(240, 88, 48, ${leftAlpha.toFixed(3)})`;
-      grad.addColorStop(0, leftColor);
-      grad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
-      grad.addColorStop(1, rightColor);
+      grad.addColorStop(0, thermalTintColor(clamp(temp - tempGrad, 0, 1)));
+      grad.addColorStop(0.5, thermalTintColor(clamp(temp, 0, 1)));
+      grad.addColorStop(1, thermalTintColor(clamp(temp + tempGrad, 0, 1)));
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, aw, ah);
-    } else if (Math.abs(tempDelta) > 0.06) {
-      const alpha = clamp((Math.abs(tempDelta) - 0.06) * 0.34, 0, 0.16);
-      ctx.fillStyle =
-        tempDelta > 0
-          ? `rgba(240, 88, 48, ${alpha.toFixed(3)})`
-          : `rgba(74, 178, 248, ${alpha.toFixed(3)})`;
+    } else if (Math.abs(temp - 0.5) > 0.06) {
+      ctx.fillStyle = thermalTintColor(temp);
       ctx.fillRect(0, 0, aw, ah);
     }
 
@@ -262,10 +266,12 @@ export class OrganicRenderer {
       const heading = view.agentHeading[i];
       const range = view.agentVisionRange[i];
       const hue = cladeHue(view.agentDiet[i], view.agentCladeId[i]);
+      const halfArc =
+        view.agentDiet[i] === DIET_CARNIVORE ? CARNIVORE_FOV_HALF_ARC : HERBIVORE_FOV_HALF_ARC;
 
       ctx.beginPath();
       ctx.moveTo(x, y);
-      ctx.arc(x, y, range, heading - VISION_HALF_ARC, heading + VISION_HALF_ARC);
+      ctx.arc(x, y, range, heading - halfArc, heading + halfArc);
       ctx.closePath();
       ctx.fillStyle = isSelected
         ? `hsla(${hue}, 82%, 65%, 0.11)`
@@ -291,6 +297,7 @@ export class OrganicRenderer {
       if (kind === FOCUS_FOOD) ctx.strokeStyle = 'rgba(202, 238, 108, 0.36)';
       else if (kind === FOCUS_PREDATOR) ctx.strokeStyle = 'rgba(248, 113, 113, 0.48)';
       else if (kind === FOCUS_PREY) ctx.strokeStyle = 'rgba(251, 146, 60, 0.44)';
+      else if (kind === FOCUS_CARRION) ctx.strokeStyle = 'rgba(251, 191, 36, 0.42)';
       else continue;
 
       ctx.beginPath();
@@ -317,6 +324,37 @@ export class OrganicRenderer {
       ctx.arc(x, y, FOOD_RADIUS, 0, Math.PI * 2);
     }
     ctx.fill();
+  }
+
+  private drawCarrion(ctx: CanvasRenderingContext2D, view: RenderView): void {
+    const glowSize = CARRION_RADIUS * 6.5;
+    const halfGlow = glowSize * 0.5;
+    for (let i = 0; i < view.carrionCount; i++) {
+      const ratio = clamp(
+        view.carrionEnergy[i] / Math.max(1, view.carrionMaxEnergy[i]),
+        0.18,
+        1,
+      );
+      const r = CARRION_RADIUS * (0.65 + 0.35 * ratio);
+      const x = view.carrionX[i];
+      const y = view.carrionY[i];
+
+      ctx.globalAlpha = 0.35 + 0.65 * ratio;
+      ctx.drawImage(this.carrionStamp, x - halfGlow, y - halfGlow, glowSize, glowSize);
+
+      ctx.beginPath();
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x + r * 0.95, y);
+      ctx.lineTo(x, y + r);
+      ctx.lineTo(x - r * 0.95, y);
+      ctx.closePath();
+      ctx.fillStyle = '#fb923c';
+      ctx.fill();
+      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = '#fed7aa';
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
 
   private drawOrganisms(
@@ -452,8 +490,15 @@ export class OrganicRenderer {
     ctx.globalAlpha = 1;
   }
 
-  private drawEnergyBars(ctx: CanvasRenderingContext2D, view: RenderView): void {
+  private drawEnergyBars(
+    ctx: CanvasRenderingContext2D,
+    view: RenderView,
+    highlightedCladeId: number | null,
+  ): void {
+    const hasSpotlight = highlightedCladeId !== null;
     for (let i = 0; i < view.agentCount; i++) {
+      ctx.globalAlpha =
+        hasSpotlight && view.agentCladeId[i] !== highlightedCladeId ? 0.24 : 1;
       const size = view.agentSize[i];
       const w = Math.max(14, size * 2);
       const h = 2.6;
@@ -467,6 +512,7 @@ export class OrganicRenderer {
         ratio > 0.45 ? '#38d399' : ratio > 0.22 ? '#f59e0b' : '#f87171';
       ctx.fillRect(x, y, w * ratio, h);
     }
+    ctx.globalAlpha = 1;
   }
 
   private drawSelectionReticle(

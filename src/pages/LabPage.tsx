@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AbDeltaChart } from '../components/lab/AbDeltaChart.tsx';
 import { LabProtocolPanel } from '../components/lab/LabProtocolPanel.tsx';
+import { EvolutionTreeModal } from '../components/sandbox/EvolutionTreeModal.tsx';
 import { ExtinctionOverlay } from '../components/sandbox/ExtinctionOverlay.tsx';
+import { TreeIcon } from '../components/sandbox/Icons.tsx';
 import { PhylogenyTree } from '../components/sandbox/PhylogenyTree.tsx';
 import { PopulationChart } from '../components/sandbox/PopulationChart.tsx';
 import {
@@ -34,6 +36,11 @@ function createInitialLabState(): LabUiState {
     milestones: {},
     samples: [],
     clades: [],
+    secondaryClades: [],
+    hoveredCladeId: null,
+    pinnedCladeId: null,
+    inspectedCladeLiveTraits: null,
+    activeTreeGroup: 'primary',
     chambers: null,
     abSeries: [],
     abVerdict: null,
@@ -49,6 +56,10 @@ export function LabPage() {
 
   const [ui, setUi] = useState<LabUiState>(createInitialLabState);
   const [chartView, setChartView] = useState<'population' | 'phylogeny'>('population');
+  const [treeOpen, setTreeOpen] = useState(false);
+  const treeOpenRef = useRef(false);
+  treeOpenRef.current = treeOpen;
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     document.title = 'Experiment Lab — EvoLab';
@@ -58,6 +69,36 @@ export function LabPage() {
       ctrl.destroy();
       controllerRef.current = null;
     };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (
+        (target instanceof HTMLInputElement && target.type !== 'range') ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      const ctrl = controllerRef.current;
+      if (!ctrl) return;
+
+      if (e.code === 'Space') {
+        if (target instanceof Element && target.closest('button, a, [role="tab"]') !== null) {
+          return;
+        }
+        e.preventDefault();
+        ctrl.togglePlay();
+      } else if (e.key === 't' || e.key === 'T') {
+        setTreeOpen((prev) => !prev);
+      } else if (!treeOpenRef.current && e.key === '.') {
+        ctrl.stepOnce();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   useEffect(() => {
@@ -82,13 +123,20 @@ export function LabPage() {
   };
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
     if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      handleSelectExperiment(EXPERIMENTS[(idx + 1) % EXPERIMENTS.length].id);
+      nextIdx = (idx + 1) % EXPERIMENTS.length;
     } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      handleSelectExperiment(EXPERIMENTS[(idx - 1 + EXPERIMENTS.length) % EXPERIMENTS.length].id);
+      nextIdx = (idx - 1 + EXPERIMENTS.length) % EXPERIMENTS.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = EXPERIMENTS.length - 1;
     }
+    if (nextIdx === null) return;
+    e.preventDefault();
+    handleSelectExperiment(EXPERIMENTS[nextIdx].id);
+    tabRefs.current[nextIdx]?.focus();
   };
 
   return (
@@ -100,31 +148,54 @@ export function LabPage() {
         {ui.announcement}
       </div>
 
-      {/* Top 4-experiment selector */}
-      <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-2 overflow-x-auto">
-        <div role="tablist" aria-label="Curated experiments" className="flex items-center gap-1.5 min-w-max">
-          {EXPERIMENTS.map((exp, idx) => {
-            const selected = exp.id === ui.experimentId;
-            return (
-              <button
-                key={exp.id}
-                role="tab"
-                type="button"
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => handleSelectExperiment(exp.id)}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={`evo-pressable rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
-                  selected
-                    ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'border-transparent text-[var(--text-secondary)] evo-surface-btn hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {exp.shortTitle}
-              </button>
-            );
-          })}
+      {/* Top 4-experiment selector + always-accessible Evolution Tree button */}
+      <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-2 flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 overflow-x-auto evo-scroll">
+          <div role="tablist" aria-label="Curated experiments" className="flex items-center gap-1.5 min-w-max">
+            {EXPERIMENTS.map((exp, idx) => {
+              const selected = exp.id === ui.experimentId;
+              return (
+                <button
+                  key={exp.id}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
+                  role="tab"
+                  type="button"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => handleSelectExperiment(exp.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  className={`evo-pressable rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                    selected
+                      ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-transparent text-[var(--text-secondary)] evo-surface-btn hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {exp.shortTitle}
+                </button>
+              );
+            })}
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setTreeOpen(true)}
+          aria-expanded={treeOpen}
+          aria-label="Open Evolution Tree (shortcut T)"
+          className={`evo-pressable shrink-0 inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+            treeOpen
+              ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] evo-surface-btn'
+          }`}
+        >
+          <TreeIcon className="h-4 w-4 text-[var(--accent-text)]" />
+          <span>Evolution Tree</span>
+          <span className="evo-mono rounded bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+            {ui.clades.length}
+          </span>
+        </button>
       </div>
 
       {/* Main viewport + right guided protocol */}
@@ -255,11 +326,12 @@ export function LabPage() {
                     <PhylogenyTree
                       clades={ui.clades}
                       currentTick={ui.tick}
-                      pinnedCladeId={null}
-                      hoveredCladeId={null}
-                      inspectedCladeLiveTraits={null}
-                      onHoverClade={() => {}}
-                      onTogglePinClade={() => {}}
+                      pinnedCladeId={ui.pinnedCladeId}
+                      hoveredCladeId={ui.hoveredCladeId}
+                      inspectedCladeLiveTraits={ui.inspectedCladeLiveTraits}
+                      onHoverClade={(id) => controllerRef.current?.setHoveredClade(id)}
+                      onTogglePinClade={(id) => controllerRef.current?.togglePinnedClade(id)}
+                      onRequestExpand={() => setTreeOpen(true)}
                     />
                   )}
                 </div>
@@ -282,6 +354,24 @@ export function LabPage() {
           onOpenInSandbox={handleOpenInSandbox}
         />
       </div>
+
+      <EvolutionTreeModal
+        open={treeOpen}
+        clades={ui.isAb && ui.activeTreeGroup === 'secondary' ? ui.secondaryClades : ui.clades}
+        currentTick={ui.tick}
+        isRunning={ui.isRunning}
+        onTogglePlay={() => controllerRef.current?.togglePlay()}
+        pinnedCladeId={ui.pinnedCladeId}
+        hoveredCladeId={ui.hoveredCladeId}
+        inspectedCladeLiveTraits={ui.inspectedCladeLiveTraits}
+        onHoverClade={(id) => controllerRef.current?.setHoveredClade(id)}
+        onTogglePinClade={(id) => controllerRef.current?.togglePinnedClade(id)}
+        abGroup={ui.isAb ? ui.activeTreeGroup : undefined}
+        onChangeAbGroup={
+          ui.isAb ? (group) => controllerRef.current?.setActiveTreeGroup(group) : undefined
+        }
+        onClose={() => setTreeOpen(false)}
+      />
     </section>
   );
 }

@@ -1,4 +1,5 @@
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { ShortcutsPopover } from './components/ShortcutsPopover.tsx';
 import { SandboxPage } from './pages/SandboxPage.tsx';
 import { LabPage } from './pages/LabPage.tsx';
 
@@ -60,9 +61,12 @@ export function App() {
           </nav>
         </div>
 
-        <span className="hidden sm:inline text-xs text-[var(--text-muted)]">
-          Evolution &amp; Natural Selection
-        </span>
+        <div className="flex items-center gap-3">
+          <span className="hidden md:inline text-xs text-[var(--text-muted)]">
+            Evolution &amp; Natural Selection
+          </span>
+          <ShortcutsPopover />
+        </div>
       </header>
 
       <main id="main-content" className="relative flex-1 min-h-0 overflow-hidden">

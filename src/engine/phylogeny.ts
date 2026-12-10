@@ -1,5 +1,13 @@
-import { cloneTraits, computeGeneticDistance } from './genetics.ts';
-import type { CladeNode, DietType, Genome, PhysicalTraits, SerializedClade } from './types.ts';
+import { cloneTraits, computeGeneticDistanceBreakdown } from './genetics.ts';
+import { clamp } from './geometry.ts';
+import type {
+  CladeNode,
+  DietType,
+  DivergenceReason,
+  Genome,
+  PhysicalTraits,
+  SerializedClade,
+} from './types.ts';
 
 interface InternalClade {
   id: number;
@@ -10,6 +18,9 @@ interface InternalClade {
   extinctionTick: number | null;
   currentPopulation: number;
   peakPopulation: number;
+  totalBorn: number;
+  divergenceReason: DivergenceReason;
+  divergenceDistance: number;
   founderTraits: PhysicalTraits;
   founderWeights: Float32Array;
 }
@@ -19,7 +30,7 @@ interface InternalClade {
  * to keep memory strictly bounded during long-running evolutionary simulations.
  */
 export class PhylogenyTracker {
-  private readonly speciationThreshold: number;
+  private speciationThreshold: number;
   private readonly maxClades: number;
   private nextCladeId = 1;
   private clades = new Map<number, InternalClade>();
@@ -27,6 +38,10 @@ export class PhylogenyTracker {
   constructor(speciationThreshold: number, maxClades: number) {
     this.speciationThreshold = speciationThreshold;
     this.maxClades = Math.max(1, maxClades);
+  }
+
+  setSpeciationThreshold(threshold: number): void {
+    this.speciationThreshold = clamp(threshold, 0.05, 0.9);
   }
 
   clear(): void {
@@ -40,7 +55,15 @@ export class PhylogenyTracker {
     foundingGeneration = 0,
     initialPopulation = 1,
   ): number {
-    return this.insertClade(null, founder, tick, foundingGeneration, initialPopulation);
+    return this.insertClade(
+      null,
+      founder,
+      tick,
+      foundingGeneration,
+      initialPopulation,
+      'root',
+      0,
+    );
   }
 
   registerOffspring(
@@ -55,15 +78,16 @@ export class PhylogenyTracker {
     }
 
     const dietChanged = parent.diet !== offspring.diet;
-    const dist = computeGeneticDistance(
+    const dist = computeGeneticDistanceBreakdown(
       parent.founderTraits,
       parent.founderWeights,
       offspring.traits,
       offspring.weights,
     );
 
-    if (!dietChanged && dist <= this.speciationThreshold) {
+    if (!dietChanged && dist.total <= this.speciationThreshold) {
       parent.currentPopulation++;
+      parent.totalBorn++;
       if (parent.currentPopulation > parent.peakPopulation) {
         parent.peakPopulation = parent.currentPopulation;
       }
@@ -71,13 +95,28 @@ export class PhylogenyTracker {
       return parent.id;
     }
 
-    return this.insertClade(parent.id, offspring, tick, foundingGeneration);
+    const reason: DivergenceReason = dietChanged
+      ? 'diet'
+      : 0.6 * dist.traitRms >= 0.4 * dist.weightRms
+        ? 'traits'
+        : 'neural';
+
+    return this.insertClade(
+      parent.id,
+      offspring,
+      tick,
+      foundingGeneration,
+      1,
+      reason,
+      dist.total,
+    );
   }
 
   recordBirthInClade(cladeId: number): void {
     const node = this.clades.get(cladeId);
     if (!node) return;
     node.currentPopulation++;
+    node.totalBorn++;
     if (node.currentPopulation > node.peakPopulation) {
       node.peakPopulation = node.currentPopulation;
     }
@@ -115,6 +154,9 @@ export class PhylogenyTracker {
         extinctionTick: clade.extinctionTick,
         currentPopulation: clade.currentPopulation,
         peakPopulation: clade.peakPopulation,
+        totalBorn: clade.totalBorn,
+        divergenceReason: clade.divergenceReason,
+        divergenceDistance: clade.divergenceDistance,
         founderTraits: cloneTraits(clade.founderTraits),
       });
     }
@@ -134,6 +176,9 @@ export class PhylogenyTracker {
         extinctionTick: clade.extinctionTick,
         currentPopulation: clade.currentPopulation,
         peakPopulation: clade.peakPopulation,
+        totalBorn: clade.totalBorn,
+        divergenceReason: clade.divergenceReason,
+        divergenceDistance: clade.divergenceDistance,
         founderTraits: cloneTraits(clade.founderTraits),
         founderWeights: Array.from(clade.founderWeights),
       });
@@ -155,6 +200,9 @@ export class PhylogenyTracker {
         extinctionTick: c.extinctionTick,
         currentPopulation: c.currentPopulation,
         peakPopulation: c.peakPopulation,
+        totalBorn: c.totalBorn ?? c.peakPopulation,
+        divergenceReason: c.divergenceReason ?? (c.parentId === null ? 'root' : 'traits'),
+        divergenceDistance: c.divergenceDistance ?? 0,
         founderTraits: cloneTraits(c.founderTraits),
         founderWeights: new Float32Array(c.founderWeights),
       });
@@ -166,7 +214,9 @@ export class PhylogenyTracker {
     founder: Genome,
     tick: number,
     foundingGeneration: number,
-    initialPopulation = 1,
+    initialPopulation: number,
+    divergenceReason: DivergenceReason,
+    divergenceDistance: number,
   ): number {
     this.pruneIfNeeded();
     const id = this.nextCladeId++;
@@ -179,6 +229,9 @@ export class PhylogenyTracker {
       extinctionTick: null,
       currentPopulation: initialPopulation,
       peakPopulation: initialPopulation,
+      totalBorn: initialPopulation,
+      divergenceReason,
+      divergenceDistance,
       founderTraits: cloneTraits(founder.traits),
       founderWeights: new Float32Array(founder.weights),
     });

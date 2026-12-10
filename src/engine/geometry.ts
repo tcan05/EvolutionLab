@@ -163,3 +163,87 @@ export function hasLineOfSight(
   }
   return true;
 }
+
+/**
+ * Casts a single forward ray of length `maxDist` against arena walls and obstacles.
+ * Returns normalized proximity in [0, 1], where 0 means clear beyond `maxDist` and 1 means contact.
+ */
+export function computeForwardWallProximity(
+  x: number,
+  y: number,
+  heading: number,
+  maxDist: number,
+  obstacles: readonly Obstacle[],
+  arenaWidth: number,
+  arenaHeight: number,
+): number {
+  if (maxDist <= 0) return 0;
+  const dx = Math.cos(heading);
+  const dy = Math.sin(heading);
+  let minDist = maxDist;
+
+  if (dx > 1e-6) {
+    const t = (arenaWidth - x) / dx;
+    if (t >= 0 && t < minDist) minDist = t;
+  } else if (dx < -1e-6) {
+    const t = -x / dx;
+    if (t >= 0 && t < minDist) minDist = t;
+  }
+
+  if (dy > 1e-6) {
+    const t = (arenaHeight - y) / dy;
+    if (t >= 0 && t < minDist) minDist = t;
+  } else if (dy < -1e-6) {
+    const t = -y / dy;
+    if (t >= 0 && t < minDist) minDist = t;
+  }
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i];
+    const minX = o.x;
+    const maxX = o.x + o.width;
+    const minY = o.y;
+    const maxY = o.y + o.height;
+
+    let tMin = 0;
+    let tMax = minDist;
+
+    if (Math.abs(dx) < 1e-9) {
+      if (x < minX || x > maxX) continue;
+    } else {
+      const invDx = 1 / dx;
+      let t1 = (minX - x) * invDx;
+      let t2 = (maxX - x) * invDx;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) continue;
+    }
+
+    if (Math.abs(dy) < 1e-9) {
+      if (y < minY || y > maxY) continue;
+    } else {
+      const invDy = 1 / dy;
+      let t1 = (minY - y) * invDy;
+      let t2 = (maxY - y) * invDy;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) continue;
+    }
+
+    if (tMin >= 0 && tMin < minDist) {
+      minDist = tMin;
+    }
+  }
+
+  return clamp(1 - minDist / maxDist, 0, 1);
+}

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  FOCUS_CARRION,
   FOCUS_FOOD,
   FOCUS_PREDATOR,
   FOCUS_PREY,
@@ -7,7 +8,7 @@ import {
   type BrainActivations,
 } from '../../engine/index.ts';
 import { BrainDiagram } from './BrainDiagram.tsx';
-import { CloseIcon, TargetIcon } from './Icons.tsx';
+import { CloseIcon, TargetIcon, TreeIcon } from './Icons.tsx';
 
 interface CreatureInspectorProps {
   agent: AgentSnapshot;
@@ -15,6 +16,7 @@ interface CreatureInspectorProps {
   followSelected: boolean;
   analyticsOpen: boolean;
   onToggleFollow: () => void;
+  onViewCladeInTree: (cladeId: number) => void;
   onClose: () => void;
 }
 
@@ -22,6 +24,7 @@ function focusLabel(kind: AgentSnapshot['focusKind']): string {
   if (kind === FOCUS_FOOD) return 'Seeking food';
   if (kind === FOCUS_PREDATOR) return 'Evading predator';
   if (kind === FOCUS_PREY) return 'Hunting prey';
+  if (kind === FOCUS_CARRION) return 'Scavenging carrion';
   return 'Exploring';
 }
 
@@ -31,6 +34,7 @@ export function CreatureInspector({
   followSelected,
   analyticsOpen,
   onToggleFollow,
+  onViewCladeInTree,
   onClose,
 }: CreatureInspectorProps) {
   const [showBrain, setShowBrain] = useState(true);
@@ -41,8 +45,10 @@ export function CreatureInspector({
   return (
     <aside
       aria-label={`Organism ${agent.id} inspector`}
-      className={`evo-inspector evo-drawer fixed bottom-16 left-3 sm:bottom-3 z-20 w-[296px] max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-3.5 shadow-xl ${
-        analyticsOpen ? 'sm:-translate-y-[296px]' : 'translate-y-0'
+      className={`evo-inspector evo-drawer evo-scroll overscroll-contain fixed bottom-16 left-3 2xl:bottom-3 z-20 w-[296px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-3.5 shadow-xl ${
+        analyticsOpen
+          ? 'max-h-[calc(100dvh-372px)] -translate-y-[296px]'
+          : 'max-h-[calc(100dvh-76px)] translate-y-0'
       }`}
     >
       <div className="flex items-center justify-between gap-2">
@@ -94,9 +100,19 @@ export function CreatureInspector({
         </div>
       </div>
 
-      <p className="mt-1 evo-mono text-[11px] text-[var(--text-muted)]">
-        Gen {agent.generation} · Clade {agent.cladeId} · {focusLabel(agent.focusKind)}
-      </p>
+      <div className="mt-1 flex items-center justify-between gap-2">
+        <p className="evo-mono text-[11px] text-[var(--text-muted)] truncate">
+          Gen {agent.generation} · Clade {agent.cladeId} · {focusLabel(agent.focusKind)}
+        </p>
+        <button
+          type="button"
+          onClick={() => onViewCladeInTree(agent.cladeId)}
+          className="evo-pressable evo-surface-btn inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]"
+        >
+          <TreeIcon className="h-3 w-3" />
+          <span>View in Tree</span>
+        </button>
+      </div>
 
       <div className="mt-2.5 flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
         <span>
@@ -163,7 +179,7 @@ export function CreatureInspector({
       <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-            Neural Network (8 → 8 → 3)
+            Neural Network (12 → 12 → 4)
           </span>
           <button
             type="button"
@@ -177,7 +193,11 @@ export function CreatureInspector({
 
         {showBrain && (
           <div className="mt-2">
-            <BrainDiagram weights={agent.genome.weights} activations={brain} />
+            <BrainDiagram
+              diet={agent.genome.diet}
+              weights={agent.genome.weights}
+              activations={brain}
+            />
           </div>
         )}
       </div>

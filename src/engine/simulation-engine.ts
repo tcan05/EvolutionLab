@@ -1,26 +1,26 @@
 import { AgentPool, emptyTraits } from './agent-pool.ts';
+import { processFeedingStep, processPredationStep, type EcologyContext } from './ecology.ts';
 import {
   clampTraits,
   computeEffectiveMaxSpeed,
-  computeFoodIntakeMultiplier,
   computeGeneticDistance,
   computeLocalTemperature,
   computeMaxEnergy,
   computeMetabolicCostPerSecond,
+  computeSenescenceMultiplier,
   createRandomGenome,
   reproduceGenome,
 } from './genetics.ts';
 import {
   clamp,
-  clampToArena,
   constrainPointToArena,
   normalizeAngleDelta,
-  pointInsideObstacle,
   type MutablePoint,
 } from './geometry.ts';
 import { forwardPass } from './neural-net.ts';
 import { PhylogenyTracker } from './phylogeny.ts';
 import { SeededRng } from './prng.ts';
+import { ResourcePool } from './resource-pool.ts';
 import { populateSensoryInputs } from './sensory.ts';
 import { SpatialHashGrid } from './spatial-grid.ts';
 import { TelemetryBuffer, buildTelemetrySample } from './telemetry.ts';
@@ -28,7 +28,6 @@ import {
   DIET_CARNIVORE,
   DIET_HERBIVORE,
   FIXED_DT,
-  FOOD_RADIUS,
   NN_HIDDEN_COUNT,
   NN_INPUT_COUNT,
   NN_OUTPUT_COUNT,
@@ -41,12 +40,11 @@ import {
   type CladeNode,
   type DietType,
   type EnvironmentState,
-  type FoodPatch,
   type Genome,
   type Obstacle,
   type PhysicalTraits,
   type RenderView,
-  type SerializedFood,
+  type RuntimeConfigPatch,
   type SimulationConfig,
   type SimulationSnapshot,
   type SpawnAgentParams,
@@ -66,7 +64,6 @@ export class SimulationEngine {
   private tick = 0;
   private nextAgentId = 1;
   private nextObstacleId = 1;
-  private foodRegenAccumulator = 0;
   private birthsSinceLastSample = 0;
   private deathsSinceLastSample = 0;
 
@@ -77,18 +74,14 @@ export class SimulationEngine {
     mutationStrengthMultiplier: 1,
     temperatureGradient: 0,
     foodGradient: 0,
+    senescenceEnabled: false,
+    carrionEnabled: false,
   };
   private obstacles: Obstacle[] = [];
-  private foodPatches: FoodPatch[] = [];
 
   private agents!: AgentPool;
-  private foodCount = 0;
-  private foodX!: Float32Array;
-  private foodY!: Float32Array;
-  private foodEnergy!: Float32Array;
-
+  private resources!: ResourcePool;
   private agentGrid!: SpatialHashGrid;
-  private foodGrid!: SpatialHashGrid;
   private phylogeny!: PhylogenyTracker;
   private telemetry!: TelemetryBuffer;
 
@@ -116,7 +109,6 @@ export class SimulationEngine {
     this.tick = 0;
     this.nextAgentId = 1;
     this.nextObstacleId = 1;
-    this.foodRegenAccumulator = 0;
     this.birthsSinceLastSample = 0;
     this.deathsSinceLastSample = 0;
     this.environment = {
@@ -126,10 +118,10 @@ export class SimulationEngine {
       mutationStrengthMultiplier: 1,
       temperatureGradient: 0,
       foodGradient: 0,
+      senescenceEnabled: this.config.senescenceEnabled,
+      carrionEnabled: this.config.carrionEnabled,
     };
     this.obstacles = [];
-    this.foodPatches = [];
-    this.foodCount = 0;
     this.watchedAgentId = null;
     this.hasWatchedBrain = false;
     this.baselineTelemetry = null;
@@ -164,6 +156,38 @@ export class SimulationEngine {
     if (patch.foodGradient !== undefined) {
       this.environment.foodGradient = clamp(patch.foodGradient, -1, 1);
     }
+    if (patch.senescenceEnabled !== undefined) {
+      this.environment.senescenceEnabled = patch.senescenceEnabled;
+      this.config.senescenceEnabled = patch.senescenceEnabled;
+    }
+    if (patch.carrionEnabled !== undefined) {
+      this.environment.carrionEnabled = patch.carrionEnabled;
+      this.config.carrionEnabled = patch.carrionEnabled;
+    }
+  }
+
+  updateRuntimeConfig(patch: RuntimeConfigPatch): void {
+    if (patch.reproductionMode !== undefined) {
+      this.config.reproductionMode = patch.reproductionMode;
+    }
+    if (patch.dietMutationChance !== undefined) {
+      this.config.dietMutationChance = clamp(patch.dietMutationChance, 0, 0.25);
+    }
+    if (patch.allowCarnivoreCannibalism !== undefined) {
+      this.config.allowCarnivoreCannibalism = patch.allowCarnivoreCannibalism;
+    }
+    if (patch.speciationThreshold !== undefined) {
+      const next = clamp(patch.speciationThreshold, 0.05, 0.9);
+      this.config.speciationThreshold = next;
+      this.phylogeny.setSpeciationThreshold(next);
+    }
+    if (patch.matingCompatibilityThreshold !== undefined) {
+      this.config.matingCompatibilityThreshold = clamp(
+        patch.matingCompatibilityThreshold,
+        0.05,
+        1.0,
+      );
+    }
   }
 
   addObstacle(rect: Omit<Obstacle, 'id'>): Obstacle {
@@ -191,18 +215,11 @@ export class SimulationEngine {
   }
 
   spawnFood(x: number, y: number, energy = this.config.foodEnergy): boolean {
-    if (this.foodCount >= this.config.maxFood) return false;
-    this.posScratch.x = x;
-    this.posScratch.y = y;
-    clampToArena(this.posScratch, FOOD_RADIUS, this.config.arenaWidth, this.config.arenaHeight);
-    if (this.isPointInAnyObstacle(this.posScratch.x, this.posScratch.y, FOOD_RADIUS + 1)) {
-      return false;
-    }
-    const idx = this.foodCount++;
-    this.foodX[idx] = this.posScratch.x;
-    this.foodY[idx] = this.posScratch.y;
-    this.foodEnergy[idx] = energy;
-    return true;
+    return this.resources.spawnFood(x, y, energy, this.obstacles);
+  }
+
+  spawnCarrion(x: number, y: number, energy: number): boolean {
+    return this.resources.spawnCarrion(x, y, energy, this.obstacles);
   }
 
   spawnAgent(params?: SpawnAgentParams): number | null {
@@ -277,10 +294,15 @@ export class SimulationEngine {
       agentFocusX: this.agents.focusX,
       agentFocusY: this.agents.focusY,
       agentFocusKind: this.agents.focusKind,
-      foodCount: this.foodCount,
-      foodX: this.foodX,
-      foodY: this.foodY,
-      foodEnergy: this.foodEnergy,
+      foodCount: this.resources.foodCount,
+      foodX: this.resources.foodX,
+      foodY: this.resources.foodY,
+      foodEnergy: this.resources.foodEnergy,
+      carrionCount: this.resources.carrionCount,
+      carrionX: this.resources.carrionX,
+      carrionY: this.resources.carrionY,
+      carrionEnergy: this.resources.carrionEnergy,
+      carrionMaxEnergy: this.resources.carrionMaxEnergy,
       obstacles: this.obstacles,
       environment: this.environment,
     };
@@ -306,6 +328,23 @@ export class SimulationEngine {
     return this.phylogeny.getClades();
   }
 
+  getCladeRepresentativePosition(
+    cladeId: number,
+  ): { x: number; y: number; agentId: number } | null {
+    const a = this.agents;
+    let bestIdx = -1;
+    let bestEnergy = -1;
+    for (let i = 0; i < a.count; i++) {
+      if (a.cladeId[i] !== cladeId) continue;
+      if (a.energy[i] > bestEnergy) {
+        bestEnergy = a.energy[i];
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) return null;
+    return { x: a.x[bestIdx], y: a.y[bestIdx], agentId: a.id[bestIdx] };
+  }
+
   setWatchedAgent(id: number | null): void {
     this.watchedAgentId = id;
     this.hasWatchedBrain = false;
@@ -314,7 +353,8 @@ export class SimulationEngine {
     const a = this.agents;
     for (let i = 0; i < a.count; i++) {
       if (a.id[i] !== id) continue;
-      this.rebuildFoodGrid();
+      this.resources.rebuildFoodGrid();
+      this.resources.rebuildCarrionGrid();
       this.rebuildAgentGrid();
       this.senseForAgent(i);
       forwardPass(this.nnInputs, a.weights, this.nnHidden, this.nnOutputs, i * NN_WEIGHT_COUNT);
@@ -365,26 +405,23 @@ export class SimulationEngine {
   }
 
   exportSnapshot(): SimulationSnapshot {
-    const foods: SerializedFood[] = [];
-    for (let i = 0; i < this.foodCount; i++) {
-      foods.push({ x: this.foodX[i], y: this.foodY[i], energy: this.foodEnergy[i] });
-    }
     const phylogenyState = this.phylogeny.exportState();
     return {
-      version: 1,
+      version: 2,
       config: { ...this.config },
       tick: this.tick,
       nextAgentId: this.nextAgentId,
       nextObstacleId: this.nextObstacleId,
-      foodRegenAccumulator: this.foodRegenAccumulator,
+      foodRegenAccumulator: this.resources.foodRegenAccumulator,
       birthsSinceLastSample: this.birthsSinceLastSample,
       deathsSinceLastSample: this.deathsSinceLastSample,
       rng: this.rng.getState(),
       environment: { ...this.environment },
       obstacles: this.obstacles.map((o) => ({ ...o })),
-      foodPatches: this.foodPatches.map((p) => ({ ...p })),
+      foodPatches: this.resources.foodPatches.map((p) => ({ ...p })),
       agents: this.agents.serialize(),
-      foods,
+      foods: this.resources.serializeFood(),
+      carrions: this.resources.serializeCarrion(),
       nextCladeId: phylogenyState.nextCladeId,
       clades: phylogenyState.clades,
       telemetry: this.telemetry.exportState(),
@@ -398,13 +435,19 @@ export class SimulationEngine {
     this.tick = snapshot.tick;
     this.nextAgentId = snapshot.nextAgentId;
     this.nextObstacleId = snapshot.nextObstacleId;
-    this.foodRegenAccumulator = snapshot.foodRegenAccumulator;
+    this.resources.foodRegenAccumulator = snapshot.foodRegenAccumulator;
     this.birthsSinceLastSample = snapshot.birthsSinceLastSample;
     this.deathsSinceLastSample = snapshot.deathsSinceLastSample;
     this.watchedAgentId = null;
     this.hasWatchedBrain = false;
     this.rng = new SeededRng(this.config.seed);
     this.rng.setState(snapshot.rng);
+    const senescenceEnabled =
+      snapshot.environment.senescenceEnabled ?? this.config.senescenceEnabled;
+    const carrionEnabled =
+      snapshot.environment.carrionEnabled ?? this.config.carrionEnabled;
+    this.config.senescenceEnabled = senescenceEnabled;
+    this.config.carrionEnabled = carrionEnabled;
     this.environment = {
       temperature: snapshot.environment.temperature,
       foodRegenMultiplier: snapshot.environment.foodRegenMultiplier,
@@ -412,51 +455,50 @@ export class SimulationEngine {
       mutationStrengthMultiplier: snapshot.environment.mutationStrengthMultiplier ?? 1,
       temperatureGradient: snapshot.environment.temperatureGradient ?? 0,
       foodGradient: snapshot.environment.foodGradient ?? 0,
+      senescenceEnabled,
+      carrionEnabled,
     };
     this.obstacles = snapshot.obstacles.map((o) => ({ ...o }));
-    this.foodPatches = snapshot.foodPatches.map((p) => ({ ...p }));
+    this.resources.foodPatches = snapshot.foodPatches.map((p) => ({ ...p }));
     this.agents.deserialize(snapshot.agents);
-
-    this.foodCount = Math.min(snapshot.foods.length, this.config.maxFood);
-    for (let i = 0; i < this.foodCount; i++) {
-      this.foodX[i] = snapshot.foods[i].x;
-      this.foodY[i] = snapshot.foods[i].y;
-      this.foodEnergy[i] = snapshot.foods[i].energy;
-    }
-
+    this.resources.deserializeFood(snapshot.foods);
+    this.resources.deserializeCarrion(snapshot.carrions ?? []);
     this.phylogeny.importState(snapshot.nextCladeId, snapshot.clades);
     this.telemetry.importState(snapshot.telemetry);
     this.baselineTelemetry = snapshot.baselineTelemetry ?? snapshot.telemetry[0] ?? null;
   }
 
   private allocatePools(): void {
-    const { maxAgents, maxFood, arenaWidth, arenaHeight, cellSize } = this.config;
+    const {
+      maxAgents,
+      maxFood,
+      maxCarrion,
+      arenaWidth,
+      arenaHeight,
+      cellSize,
+      speciationThreshold,
+      maxClades,
+      telemetryMaxSamples,
+    } = this.config;
     this.agents = new AgentPool(maxAgents);
-    this.foodX = new Float32Array(maxFood);
-    this.foodY = new Float32Array(maxFood);
-    this.foodEnergy = new Float32Array(maxFood);
+    this.resources = new ResourcePool(arenaWidth, arenaHeight, cellSize, maxFood, maxCarrion);
     this.agentGrid = new SpatialHashGrid(arenaWidth, arenaHeight, cellSize, maxAgents);
-    this.foodGrid = new SpatialHashGrid(arenaWidth, arenaHeight, cellSize, maxFood);
-    this.queryScratch = new Int32Array(Math.max(maxAgents, maxFood));
-    this.phylogeny = new PhylogenyTracker(this.config.speciationThreshold, this.config.maxClades);
-    this.telemetry = new TelemetryBuffer(this.config.telemetryMaxSamples);
+    this.queryScratch = new Int32Array(Math.max(maxAgents, maxFood, maxCarrion));
+    this.phylogeny = new PhylogenyTracker(speciationThreshold, maxClades);
+    this.telemetry = new TelemetryBuffer(telemetryMaxSamples);
   }
 
   private populateInitialWorld(): void {
-    const patchRadius = Math.min(this.config.arenaWidth, this.config.arenaHeight) * 0.14;
-    const margin = Math.min(
-      patchRadius * 0.5,
-      this.config.arenaWidth * 0.25,
-      this.config.arenaHeight * 0.25,
-    );
-    for (let i = 0; i < this.config.foodPatchCount; i++) {
-      this.foodPatches.push({
-        x: this.rng.nextRange(margin, Math.max(margin + 1, this.config.arenaWidth - margin)),
-        y: this.rng.nextRange(margin, Math.max(margin + 1, this.config.arenaHeight - margin)),
-        radius: patchRadius,
-      });
+    this.resources.initFoodPatches(this.rng, this.config.foodPatchCount);
+    for (let i = 0; i < this.config.initialFood; i++) {
+      this.resources.trySpawnRandomFood(
+        this.rng,
+        this.config.foodPatchiness,
+        this.environment.foodGradient,
+        this.config.foodEnergy,
+        this.obstacles,
+      );
     }
-    for (let i = 0; i < this.config.initialFood; i++) this.trySpawnRandomFood();
     this.spawnInitialCohort('herbivore', this.config.initialHerbivores);
     this.spawnInitialCohort('carnivore', this.config.initialCarnivores);
     this.recordTelemetrySample();
@@ -505,21 +547,37 @@ export class SimulationEngine {
 
   private stepOneTick(): void {
     this.tick++;
-    this.regenerateFood();
-    this.rebuildFoodGrid();
+    this.resources.regenerateFood(
+      FIXED_DT,
+      this.config.foodBaseRegenPerSecond,
+      this.environment.foodRegenMultiplier,
+      this.rng,
+      this.config.foodPatchiness,
+      this.environment.foodGradient,
+      this.config.foodEnergy,
+      this.obstacles,
+    );
+    if (this.resources.carrionCount > 0) {
+      this.resources.decayAndCompactCarrion(FIXED_DT, this.config.carrionDecayPerSecond);
+      this.resources.rebuildCarrionGrid();
+    }
+    this.resources.rebuildFoodGrid();
     this.rebuildAgentGrid();
 
     const preTickCount = this.agents.count;
     this.agents.wantReproduce.fill(0, 0, preTickCount);
+    this.agents.killedByPredator.fill(0, 0, preTickCount);
 
     for (let i = 0; i < preTickCount; i++) {
       this.updateAgent(i);
     }
 
     this.rebuildAgentGrid();
-    this.processGrazing();
-    this.compactDeadFood();
-    this.processPredation(preTickCount);
+    const ecologyCtx = this.buildEcologyContext();
+    processFeedingStep(ecologyCtx);
+    this.resources.compactDeadFood();
+    this.resources.compactDeadCarrion();
+    processPredationStep(ecologyCtx, preTickCount);
     this.processReproduction(preTickCount);
     this.compactDeadAgents();
     this.enforcePopulationFloor();
@@ -532,58 +590,10 @@ export class SimulationEngine {
     }
   }
 
-  private regenerateFood(): void {
-    this.foodRegenAccumulator +=
-      this.config.foodBaseRegenPerSecond * this.environment.foodRegenMultiplier * FIXED_DT;
-    const toSpawn = Math.floor(this.foodRegenAccumulator);
-    if (toSpawn <= 0) return;
-    this.foodRegenAccumulator -= toSpawn;
-    for (let i = 0; i < toSpawn && this.foodCount < this.config.maxFood; i++) {
-      this.trySpawnRandomFood();
-    }
-  }
-
-  private trySpawnRandomFood(): boolean {
-    if (this.foodCount >= this.config.maxFood) return false;
-    const { arenaWidth, arenaHeight, foodPatchiness } = this.config;
-    const foodGrad = this.environment.foodGradient;
-
-    for (let attempt = 0; attempt < 12; attempt++) {
-      let fx: number;
-      let fy: number;
-      if (foodGrad === 0 && this.foodPatches.length > 0 && this.rng.next() < foodPatchiness) {
-        const patch = this.foodPatches[this.rng.nextInt(0, this.foodPatches.length)];
-        fx = patch.x + this.rng.nextGaussian() * patch.radius * 0.5;
-        fy = patch.y + this.rng.nextGaussian() * patch.radius * 0.5;
-      } else {
-        if (foodGrad !== 0) {
-          const rightProb = clamp(0.5 + foodGrad * 0.45, 0.05, 0.95);
-          const half = arenaWidth * 0.5;
-          fx =
-            this.rng.next() < rightProb
-              ? this.rng.nextRange(half, arenaWidth - FOOD_RADIUS)
-              : this.rng.nextRange(FOOD_RADIUS, half);
-        } else {
-          fx = this.rng.nextRange(FOOD_RADIUS, arenaWidth - FOOD_RADIUS);
-        }
-        fy = this.rng.nextRange(FOOD_RADIUS, arenaHeight - FOOD_RADIUS);
-      }
-      if (this.spawnFood(fx, fy, this.config.foodEnergy)) return true;
-    }
-    return false;
-  }
-
   private rebuildAgentGrid(): void {
     this.agentGrid.clear();
     for (let i = 0; i < this.agents.count; i++) {
       this.agentGrid.insert(i, this.agents.x[i], this.agents.y[i]);
-    }
-  }
-
-  private rebuildFoodGrid(): void {
-    this.foodGrid.clear();
-    for (let i = 0; i < this.foodCount; i++) {
-      this.foodGrid.insert(i, this.foodX[i], this.foodY[i]);
     }
   }
 
@@ -597,6 +607,9 @@ export class SimulationEngine {
 
     this.senseForAgent(i);
     forwardPass(this.nnInputs, a.weights, this.nnHidden, this.nnOutputs, i * NN_WEIGHT_COUNT);
+    a.mem0[i] = a.mem0[i] * 0.85 + this.nnHidden[0] * 0.15;
+    a.mem1[i] = a.mem1[i] * 0.85 + this.nnHidden[1] * 0.15;
+
     if (a.id[i] === this.watchedAgentId) {
       this.captureWatchedBrain();
     }
@@ -605,8 +618,12 @@ export class SimulationEngine {
     const heading = normalizeAngleDelta(a.heading[i] + turnRate * FIXED_DT);
     const thrust = this.nnOutputs[1];
     const effMax = computeEffectiveMaxSpeed(a.speed[i], a.energyEfficiency[i]);
-    const sprintMult = thrust > 0.7 ? 1 + ((thrust - 0.7) / 0.3) * 0.25 : 1;
-    const actualSpeed = effMax * thrust * sprintMult;
+    const lungeOut = this.nnOutputs[3];
+    const isLunging = lungeOut > 0.55 && a.energy[i] > a.maxEnergy[i] * 0.2;
+    const lungeMult = isLunging
+      ? 1 + ((lungeOut - 0.55) / 0.45) * (a.diet[i] === DIET_CARNIVORE ? 0.46 : 0.36)
+      : 1;
+    const actualSpeed = effMax * thrust * lungeMult;
 
     this.posScratch.x = a.x[i] + Math.cos(heading) * actualSpeed * FIXED_DT;
     this.posScratch.y = a.y[i] + Math.sin(heading) * actualSpeed * FIXED_DT;
@@ -630,8 +647,11 @@ export class SimulationEngine {
       this.environment.temperature,
       this.environment.temperatureGradient,
     );
-    a.energy[i] -=
-      computeMetabolicCostPerSecond(this.traitsScratchA, actualSpeed, localTemp) * FIXED_DT;
+    let costPerSec = computeMetabolicCostPerSecond(this.traitsScratchA, actualSpeed, localTemp);
+    if (this.environment.senescenceEnabled) {
+      costPerSec *= computeSenescenceMultiplier(a.ageTicks[i], this.config.senescenceAgeTicks);
+    }
+    a.energy[i] -= costPerSec * FIXED_DT;
 
     if (
       this.nnOutputs[2] >= 0.5 &&
@@ -646,13 +666,19 @@ export class SimulationEngine {
     populateSensoryInputs(i, {
       agents: this.agents,
       agentGrid: this.agentGrid,
-      foodCount: this.foodCount,
-      foodX: this.foodX,
-      foodY: this.foodY,
-      foodEnergy: this.foodEnergy,
-      foodGrid: this.foodGrid,
+      foodCount: this.resources.foodCount,
+      foodX: this.resources.foodX,
+      foodY: this.resources.foodY,
+      foodEnergy: this.resources.foodEnergy,
+      foodGrid: this.resources.foodGrid,
+      carrionCount: this.resources.carrionCount,
+      carrionX: this.resources.carrionX,
+      carrionY: this.resources.carrionY,
+      carrionEnergy: this.resources.carrionEnergy,
+      carrionGrid: this.resources.carrionGrid,
       obstacles: this.obstacles,
       arenaWidth: this.config.arenaWidth,
+      arenaHeight: this.config.arenaHeight,
       temperature: this.environment.temperature,
       temperatureGradient: this.environment.temperatureGradient,
       allowCarnivoreCannibalism: this.config.allowCarnivoreCannibalism,
@@ -661,93 +687,18 @@ export class SimulationEngine {
     });
   }
 
-  private processGrazing(): void {
-    const a = this.agents;
-    for (let i = 0; i < a.count; i++) {
-      if (a.energy[i] <= 0 || a.diet[i] !== DIET_HERBIVORE || a.energy[i] >= a.maxEnergy[i]) {
-        continue;
-      }
-
-      const ax = a.x[i];
-      const ay = a.y[i];
-      const reach = a.size[i] + FOOD_RADIUS;
-      const reachSq = reach * reach;
-      const hits = this.foodGrid.queryRadiusInto(
-        ax,
-        ay,
-        reach + 1,
-        this.foodX,
-        this.foodY,
-        this.queryScratch,
-      );
-      const intakeMult = computeFoodIntakeMultiplier(a.energyEfficiency[i]);
-
-      for (let k = 0; k < hits; k++) {
-        const fi = this.queryScratch[k];
-        if (this.foodEnergy[fi] <= 0) continue;
-        const dx = this.foodX[fi] - ax;
-        const dy = this.foodY[fi] - ay;
-        if (dx * dx + dy * dy <= reachSq) {
-          a.energy[i] = Math.min(a.maxEnergy[i], a.energy[i] + this.foodEnergy[fi] * intakeMult);
-          this.foodEnergy[fi] = 0;
-          if (a.energy[i] >= a.maxEnergy[i]) break;
-        }
-      }
-    }
-  }
-
-  private compactDeadFood(): void {
-    for (let i = this.foodCount - 1; i >= 0; i--) {
-      if (this.foodEnergy[i] > 0) continue;
-      const last = --this.foodCount;
-      if (i !== last) {
-        this.foodX[i] = this.foodX[last];
-        this.foodY[i] = this.foodY[last];
-        this.foodEnergy[i] = this.foodEnergy[last];
-      }
-    }
-  }
-
-  private processPredation(preTickCount: number): void {
-    const a = this.agents;
-    const maxRadius = TRAIT_BOUNDS.size.max;
-    for (let i = 0; i < preTickCount; i++) {
-      if (a.energy[i] <= 0 || a.diet[i] !== DIET_CARNIVORE || a.attackCooldown[i] > 0) continue;
-
-      const ax = a.x[i];
-      const ay = a.y[i];
-      const sizeA = a.size[i];
-      const speedA = a.currentSpeed[i];
-      const hits = this.agentGrid.queryRadiusInto(
-        ax,
-        ay,
-        sizeA + maxRadius + 2,
-        a.x,
-        a.y,
-        this.queryScratch,
-      );
-
-      for (let k = 0; k < hits; k++) {
-        const prey = this.queryScratch[k];
-        if (prey === i || a.energy[prey] <= 0) continue;
-        if (a.diet[prey] === DIET_CARNIVORE && !this.config.allowCarnivoreCannibalism) continue;
-
-        const reach = sizeA + a.size[prey];
-        const dx = a.x[prey] - ax;
-        const dy = a.y[prey] - ay;
-        if (dx * dx + dy * dy > reach * reach) continue;
-
-        const hasEdge =
-          sizeA >= a.size[prey] * 0.75 || speedA > a.currentSpeed[prey] * 1.15;
-        if (!hasEdge) continue;
-
-        const gained = a.energy[prey] * this.config.predationTransferEfficiency;
-        a.energy[i] = Math.min(a.maxEnergy[i], a.energy[i] + gained);
-        a.energy[prey] = -1;
-        a.attackCooldown[i] = this.config.attackCooldownSeconds;
-        break;
-      }
-    }
+  private buildEcologyContext(): EcologyContext {
+    return {
+      agents: this.agents,
+      agentGrid: this.agentGrid,
+      resources: this.resources,
+      obstacles: this.obstacles,
+      queryScratch: this.queryScratch,
+      allowCarnivoreCannibalism: this.config.allowCarnivoreCannibalism,
+      predationTransferEfficiency: this.config.predationTransferEfficiency,
+      attackCooldownSeconds: this.config.attackCooldownSeconds,
+      carrionEnabled: this.environment.carrionEnabled,
+    };
   }
 
   private processReproduction(preTickCount: number): void {
@@ -896,6 +847,10 @@ export class SimulationEngine {
     const a = this.agents;
     for (let i = a.count - 1; i >= 0; i--) {
       if (a.energy[i] > 0) continue;
+      if (a.killedByPredator[i] === 0 && this.environment.carrionEnabled) {
+        const carrionEnergy = a.maxEnergy[i] * this.config.carrionEnergyRatio;
+        this.resources.spawnCarrion(a.x[i], a.y[i], carrionEnergy, this.obstacles);
+      }
       if (a.id[i] === this.watchedAgentId) {
         this.watchedAgentId = null;
         this.hasWatchedBrain = false;
@@ -918,7 +873,10 @@ export class SimulationEngine {
 
   private enforcePopulationFloor(): void {
     if (this.config.minPopulationFloor <= 0) return;
-    while (this.agents.count < this.config.minPopulationFloor && this.agents.count < this.config.maxAgents) {
+    while (
+      this.agents.count < this.config.minPopulationFloor &&
+      this.agents.count < this.config.maxAgents
+    ) {
       this.spawnAgent({ diet: 'herbivore' });
     }
   }
@@ -940,7 +898,7 @@ export class SimulationEngine {
         agentCount: a.count,
         herbivoreCount,
         carnivoreCount,
-        foodCount: this.foodCount,
+        foodCount: this.resources.foodCount,
         birthsSinceLastSample: this.birthsSinceLastSample,
         deathsSinceLastSample: this.deathsSinceLastSample,
         meanGeneration: a.count > 0 ? genSum / a.count : 0,
@@ -965,14 +923,5 @@ export class SimulationEngine {
     );
     this.agents.x[idx] = this.posScratch.x;
     this.agents.y[idx] = this.posScratch.y;
-  }
-
-  private isPointInAnyObstacle(x: number, y: number, margin: number): boolean {
-    for (let i = 0; i < this.obstacles.length; i++) {
-      if (pointInsideObstacle(x, y, this.obstacles[i], margin)) {
-        return true;
-      }
-    }
-    return false;
   }
 }

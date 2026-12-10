@@ -163,7 +163,7 @@ export const EXPERIMENTS: readonly ExperimentDefinition[] = [
         min: 0.14,
         max: 0.4,
         step: 0.02,
-        defaultValue: 0.22,
+        defaultValue: 0.18,
         format: (v) => v.toFixed(2),
       },
     ],
@@ -270,7 +270,7 @@ export function createExperimentEngines(
 
   if (id === 'allopatric-speciation') {
     const contrast = numVar(vars, 'climateContrast', 0.42);
-    const speciationThreshold = numVar(vars, 'speciationThreshold', 0.22);
+    const speciationThreshold = numVar(vars, 'speciationThreshold', 0.18);
     const baseCfg: Partial<SimulationConfig> = {
       seed: 303,
       initialHerbivores: 60,
@@ -389,7 +389,12 @@ export function evaluateMilestones(
     const spdRel =
       Math.abs(latest.traits.speed.mean - baseline.traits.speed.mean) /
       Math.max(1, baseline.traits.speed.mean);
-    recordIfNew(next, 'trait-shift', effDelta >= 0.015 || spdRel >= 0.03, tick);
+    recordIfNew(
+      next,
+      'trait-shift',
+      latest.totalAgents > 0 && (effDelta >= 0.015 || spdRel >= 0.03),
+      tick,
+    );
     recordIfNew(next, 'sustained', tick >= 360 && view.agentCount > 0, tick);
   } else if (id === 'predator-prey' && latest && baseline) {
     recordIfNew(next, 'hunt-active', tick >= 60 && latest.carnivoreCount > 0, tick);
@@ -402,7 +407,7 @@ export function evaluateMilestones(
     recordIfNew(next, 'cycle-shift', maxHerb - minHerb >= 8, tick);
     const spdShift = Math.abs(latest.traits.speed.mean - baseline.traits.speed.mean);
     const visShift = Math.abs(latest.traits.visionRange.mean - baseline.traits.visionRange.mean);
-    recordIfNew(next, 'arms-race', spdShift >= 3 || visShift >= 4, tick);
+    recordIfNew(next, 'arms-race', latest.totalAgents > 0 && (spdShift >= 3 || visShift >= 4), tick);
   } else if (id === 'allopatric-speciation') {
     const chambers = computeChamberStats(view, ctx.primary.getConfig().arenaWidth * 0.5);
     recordIfNew(next, 'split-chambers', chambers.westCount > 0 && chambers.eastCount > 0, tick);
@@ -452,6 +457,20 @@ export function evaluateAbVerdict(
       ready: false,
       headline: 'Collecting comparative baseline',
       summary: 'Run for at least 120 ticks to compare divergence between Group A and Group B.',
+    };
+  }
+
+  if (latA.totalAgents === 0 || latB.totalAgents === 0) {
+    const extinctLabel =
+      latA.totalAgents === 0 && latB.totalAgents === 0
+        ? 'Both Group A and Group B went extinct'
+        : latA.totalAgents === 0
+          ? 'Group A went extinct'
+          : 'Group B went extinct';
+    return {
+      ready: true,
+      headline: `${extinctLabel} by tick ${tick}`,
+      summary: `Group A: ${latA.totalAgents} organisms (${control.getPhylogeny().length} clades) vs Group B: ${latB.totalAgents} organisms (${experimental.getPhylogeny().length} clades).`,
     };
   }
 

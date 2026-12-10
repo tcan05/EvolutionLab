@@ -1,6 +1,8 @@
+import { clampTraits } from './genetics.ts';
 import {
   DIET_CARNIVORE,
   DIET_HERBIVORE,
+  FOCUS_CARRION,
   FOCUS_FOOD,
   FOCUS_NONE,
   FOCUS_PREDATOR,
@@ -20,6 +22,7 @@ function toFocusKind(code: number): FocusKind {
   if (code === FOCUS_FOOD) return FOCUS_FOOD;
   if (code === FOCUS_PREDATOR) return FOCUS_PREDATOR;
   if (code === FOCUS_PREY) return FOCUS_PREY;
+  if (code === FOCUS_CARRION) return FOCUS_CARRION;
   return FOCUS_NONE;
 }
 
@@ -69,7 +72,10 @@ export class AgentPool {
   readonly mutationRate: Float32Array;
   readonly mutationStrength: Float32Array;
   readonly weights: Float32Array;
+  readonly mem0: Float32Array;
+  readonly mem1: Float32Array;
   readonly wantReproduce: Uint8Array;
+  readonly killedByPredator: Uint8Array;
   readonly focusX: Float32Array;
   readonly focusY: Float32Array;
   readonly focusKind: Uint8Array;
@@ -98,7 +104,10 @@ export class AgentPool {
     this.mutationRate = new Float32Array(maxAgents);
     this.mutationStrength = new Float32Array(maxAgents);
     this.weights = new Float32Array(maxAgents * NN_WEIGHT_COUNT);
+    this.mem0 = new Float32Array(maxAgents);
+    this.mem1 = new Float32Array(maxAgents);
     this.wantReproduce = new Uint8Array(maxAgents);
+    this.killedByPredator = new Uint8Array(maxAgents);
     this.focusX = new Float32Array(maxAgents);
     this.focusY = new Float32Array(maxAgents);
     this.focusKind = new Uint8Array(maxAgents);
@@ -128,6 +137,8 @@ export class AgentPool {
     reproduceCooldown: number,
     genome: Genome,
     offspringCount = 0,
+    mem0 = 0,
+    mem1 = 0,
   ): number {
     this.id[idx] = id;
     this.x[idx] = x;
@@ -152,6 +163,9 @@ export class AgentPool {
     this.focusX[idx] = 0;
     this.focusY[idx] = 0;
     this.focusKind[idx] = FOCUS_NONE;
+    this.killedByPredator[idx] = 0;
+    this.mem0[idx] = mem0;
+    this.mem1[idx] = mem1;
     this.weights.set(genome.weights, idx * NN_WEIGHT_COUNT);
     return idx;
   }
@@ -180,6 +194,9 @@ export class AgentPool {
     this.focusX[dst] = this.focusX[src];
     this.focusY[dst] = this.focusY[src];
     this.focusKind[dst] = this.focusKind[src];
+    this.killedByPredator[dst] = this.killedByPredator[src];
+    this.mem0[dst] = this.mem0[src];
+    this.mem1[dst] = this.mem1[src];
 
     const srcOff = src * NN_WEIGHT_COUNT;
     const dstOff = dst * NN_WEIGHT_COUNT;
@@ -260,6 +277,7 @@ export class AgentPool {
         diet: codeToDiet(this.diet[i]),
         traits,
         weights: Array.from(this.weights.subarray(start, start + NN_WEIGHT_COUNT)),
+        memory: [this.mem0[i], this.mem1[i]],
       });
     }
     return agents;
@@ -285,10 +303,12 @@ export class AgentPool {
         a.reproduceCooldown,
         {
           diet: a.diet,
-          traits: a.traits,
+          traits: clampTraits(a.traits),
           weights: new Float32Array(a.weights),
         },
         a.offspringCount ?? 0,
+        a.memory?.[0] ?? 0,
+        a.memory?.[1] ?? 0,
       );
     }
   }

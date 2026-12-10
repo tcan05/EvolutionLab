@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { computePhylogenyLayout, filterPhylogenyClades } from '../phylogeny-layout.ts';
+import {
+  computeBranchingTreeLayout,
+  computePhylogenyLayout,
+  computeTraitDivergenceBadges,
+  filterPhylogenyClades,
+  getAncestorChain,
+} from '../phylogeny-layout.ts';
 import type { CladeNode } from '../../engine/index.ts';
 
 function makeClade(
@@ -8,6 +14,7 @@ function makeClade(
   birthTick: number,
   extinctionTick: number | null,
   diet: 'herbivore' | 'carnivore' = 'herbivore',
+  traitOverrides?: Partial<CladeNode['founderTraits']>,
 ): CladeNode {
   return {
     id,
@@ -18,6 +25,9 @@ function makeClade(
     extinctionTick,
     currentPopulation: extinctionTick === null ? 4 : 0,
     peakPopulation: 6,
+    totalBorn: 8,
+    divergenceReason: parentId === null ? 'root' : 'traits',
+    divergenceDistance: parentId === null ? 0 : 0.3,
     founderTraits: {
       speed: 100,
       size: 10,
@@ -25,6 +35,7 @@ function makeClade(
       energyEfficiency: 0.5,
       mutationRate: 0.1,
       mutationStrength: 0.1,
+      ...traitOverrides,
     },
   };
 }
@@ -85,5 +96,55 @@ describe('phylogeny-layout', () => {
 
     // all retains every recorded clade
     expect(filterPhylogenyClades(all, 'all').map((c) => c.id)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('computes non-overlapping branching tree layout with collapse counts, trait badges, and ancestor chains', () => {
+    const root = makeClade(1, null, 0, null, 'herbivore');
+    const fastChild = makeClade(2, 1, 30, null, 'herbivore', { speed: 170 });
+    const carnChild = makeClade(3, 1, 50, null, 'carnivore', { size: 15 });
+    const grandChildA = makeClade(4, 3, 90, 150, 'carnivore');
+    const grandChildB = makeClade(5, 3, 110, null, 'carnivore');
+    const clades = [root, fastChild, carnChild, grandChildA, grandChildB];
+
+    const fullLayout = computeBranchingTreeLayout(clades);
+    expect(fullLayout.nodes).toHaveLength(5);
+    expect(fullLayout.edges).toHaveLength(4);
+    expect(fullLayout.maxDepth).toBe(2);
+
+    // Siblings at depth 1 and depth 2 must not overlap horizontally
+    const depth1Xs = fullLayout.nodes.filter((n) => n.depth === 1).map((n) => n.x);
+    expect(new Set(depth1Xs).size).toBe(2);
+    const depth2Xs = fullLayout.nodes.filter((n) => n.depth === 2).map((n) => n.x);
+    expect(new Set(depth2Xs).size).toBe(2);
+
+    // Trait divergence badges reflect phenotypic & diet shifts
+    expect(computeTraitDivergenceBadges(root, undefined)).toEqual(['Ancestral']);
+    expect(computeTraitDivergenceBadges(fastChild, root)).toContain('+Speed');
+    expect(computeTraitDivergenceBadges(carnChild, root)).toContain('→ Carnivore');
+
+    // Collapsing clade 3 hides its 2 children (1 living)
+    const collapsedLayout = computeBranchingTreeLayout(clades, new Set([3]));
+    expect(collapsedLayout.nodes).toHaveLength(3);
+    const collapsedNode = collapsedLayout.nodes.find((n) => n.clade.id === 3)!;
+    expect(collapsedNode.isCollapsed).toBe(true);
+    expect(collapsedNode.hiddenDescendantCount).toBe(2);
+    expect(collapsedNode.hiddenLivingCount).toBe(1);
+
+    // Ancestor chain traces back to root
+    expect(Array.from(getAncestorChain(clades, 5)).sort((a, b) => a - b)).toEqual([1, 3, 5]);
+  });
+
+  it('handles self-loops, cycles, and duplicate clade IDs without dropping nodes or overflowing', () => {
+    const selfLoop = makeClade(1, 1, 0, null);
+    const cycleA = makeClade(2, 3, 10, null);
+    const cycleB = makeClade(3, 2, 20, null);
+    const dupLatest = makeClade(3, 2, 20, 40);
+    const clades = [selfLoop, cycleA, cycleB, dupLatest];
+
+    const tree = computeBranchingTreeLayout(clades);
+    expect(tree.nodes.map((n) => n.clade.id).sort((a, b) => a - b)).toEqual([1, 2, 3]);
+
+    const timeline = computePhylogenyLayout(clades, 60);
+    expect(timeline.nodes.map((n) => n.clade.id).sort((a, b) => a - b)).toEqual([1, 2, 3]);
   });
 });

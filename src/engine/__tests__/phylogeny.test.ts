@@ -46,6 +46,9 @@ describe('PhylogenyTracker', () => {
     expect(newClade.foundingGeneration).toBe(3);
     expect(newClade.currentPopulation).toBe(1);
     expect(newClade.peakPopulation).toBe(1);
+    expect(newClade.totalBorn).toBe(1);
+    expect(newClade.divergenceReason).toBe('traits');
+    expect(newClade.divergenceDistance).toBeGreaterThan(0.35);
   });
 
   it('automatically speciates when diet flips even if traits are identical', () => {

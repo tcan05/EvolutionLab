@@ -1,6 +1,7 @@
 import {
   DIET_HERBIVORE,
   type CladeNode,
+  type PhysicalTraits,
   type SimulationEngine,
   type SimulationSnapshot,
   type TelemetrySample,
@@ -55,6 +56,11 @@ export interface LabUiState {
   readonly milestones: AchievedMilestones;
   readonly samples: readonly TelemetrySample[];
   readonly clades: readonly CladeNode[];
+  readonly secondaryClades: readonly CladeNode[];
+  readonly hoveredCladeId: number | null;
+  readonly pinnedCladeId: number | null;
+  readonly inspectedCladeLiveTraits: PhysicalTraits | null;
+  readonly activeTreeGroup: 'primary' | 'secondary';
   readonly chambers: ChamberStats | null;
   readonly abSeries: readonly AbDeltaPoint[];
   readonly abVerdict: AbVerdict | null;
@@ -113,6 +119,9 @@ export class LabController {
   private milestones: AchievedMilestones = {};
   private abSeries: AbDeltaPoint[] = [];
   private lastRecordedAbTick = -1;
+  private hoveredCladeId: number | null = null;
+  private pinnedCladeId: number | null = null;
+  private activeTreeGroup: 'primary' | 'secondary' = 'primary';
   private announcement = '';
   private reducedMotionQuery: MediaQueryList | null = null;
   private reducedMotion = false;
@@ -132,9 +141,9 @@ export class LabController {
     this.reducedMotion = this.reducedMotionQuery.matches;
     this.reducedMotionQuery.addEventListener('change', this.handleReducedMotion);
 
-    this.primaryCanvas = this.bindCanvas(primary, this.primaryEngine);
+    this.primaryCanvas = this.bindCanvas(primary, 'primary');
     if (secondary && this.secondaryEngine) {
-      this.secondaryCanvas = this.bindCanvas(secondary, this.secondaryEngine);
+      this.secondaryCanvas = this.bindCanvas(secondary, 'secondary');
     }
 
     this.drawAll();
@@ -161,14 +170,43 @@ export class LabController {
     this.pendingVariables = { ...this.variables };
     this.isRunning = false;
     this.tickAccumulator = 0;
+    this.hoveredCladeId = null;
+    this.pinnedCladeId = null;
+    this.activeTreeGroup = 'primary';
     this.initEngines();
     this.resetBindingTrailsAndCameras();
     this.drawAll();
     this.emitState(`Loaded ${def.title}`);
   }
 
+  setHoveredClade(id: number | null): void {
+    if (this.hoveredCladeId === id) return;
+    this.hoveredCladeId = id;
+    if (!this.isRunning) this.drawAll();
+    this.emitState();
+  }
+
+  togglePinnedClade(id: number | null): void {
+    const next = id !== null && this.pinnedCladeId === id ? null : id;
+    this.pinnedCladeId = next;
+    if (!this.isRunning) this.drawAll();
+    this.emitState(next === null ? 'Clade highlight cleared' : `Highlighted clade ${next}`);
+  }
+
+  setActiveTreeGroup(group: 'primary' | 'secondary'): void {
+    if (this.activeTreeGroup === group) return;
+    this.activeTreeGroup = group;
+    this.hoveredCladeId = null;
+    this.pinnedCladeId = null;
+    if (!this.isRunning) this.drawAll();
+    this.emitState();
+  }
+
   togglePlay(): void {
     this.isRunning = !this.isRunning;
+    if (!this.isRunning) {
+      this.tickAccumulator = 0;
+    }
     this.emitState(this.isRunning ? 'Experiment running' : 'Experiment paused');
   }
 
@@ -181,6 +219,7 @@ export class LabController {
 
   setSpeed(speed: LabSpeed): void {
     this.speedMultiplier = speed;
+    this.tickAccumulator = 0;
     this.emitState(`Experiment speed set to ${speed}x`);
   }
 
@@ -219,18 +258,21 @@ export class LabController {
     const { primary, secondary } = createExperimentEngines(this.experimentId, this.variables);
     this.primaryEngine = primary;
     this.secondaryEngine = secondary;
+    this.hoveredCladeId = null;
+    this.pinnedCladeId = null;
     this.milestones = {};
     this.abSeries = [];
     this.lastRecordedAbTick = -1;
     this.recordAbPointIfNeeded();
   }
 
-  private bindCanvas(canvas: HTMLCanvasElement, engine: SimulationEngine): CanvasBinding {
+  private bindCanvas(canvas: HTMLCanvasElement, slot: 'primary' | 'secondary'): CanvasBinding {
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       throw new Error('Canvas 2D context unavailable');
     }
-    const cfg = engine.getConfig();
+    const initialEngine = slot === 'primary' ? this.primaryEngine : this.secondaryEngine!;
+    const cfg = initialEngine.getConfig();
     const binding: CanvasBinding = {
       canvas,
       ctx,
@@ -239,11 +281,13 @@ export class LabController {
       camera: fitArenaToViewport(cfg.arenaWidth, cfg.arenaHeight, 600, 360, 20),
       trails: new TrailStore(),
       observer: new ResizeObserver(() => {
+        const engine = slot === 'primary' ? this.primaryEngine : this.secondaryEngine;
+        if (!engine) return;
         this.resizeBinding(binding, engine);
-        this.drawBinding(binding, engine);
+        this.drawAll();
       }),
     };
-    this.resizeBinding(binding, engine);
+    this.resizeBinding(binding, initialEngine);
     if (canvas.parentElement) {
       binding.observer.observe(canvas.parentElement);
     }
@@ -302,7 +346,8 @@ export class LabController {
 
     if (this.isRunning) {
       this.animTimeSeconds += dtMs * 0.001;
-      this.tickAccumulator += (dtMs / (1000 / 60)) * this.speedMultiplier;
+      const expectedTicks = (dtMs / (1000 / 60)) * this.speedMultiplier;
+      this.tickAccumulator = Math.min(this.tickAccumulator + expectedTicks, MAX_TICKS_PER_FRAME);
       const steps = Math.min(MAX_TICKS_PER_FRAME, Math.floor(this.tickAccumulator));
       if (steps > 0) {
         this.tickAccumulator -= steps;
@@ -365,15 +410,28 @@ export class LabController {
   }
 
   private drawAll(): void {
+    const highlightId = this.hoveredCladeId ?? this.pinnedCladeId;
     if (this.primaryCanvas) {
-      this.drawBinding(this.primaryCanvas, this.primaryEngine);
+      this.drawBinding(
+        this.primaryCanvas,
+        this.primaryEngine,
+        this.activeTreeGroup === 'primary' ? highlightId : null,
+      );
     }
     if (this.secondaryCanvas && this.secondaryEngine) {
-      this.drawBinding(this.secondaryCanvas, this.secondaryEngine);
+      this.drawBinding(
+        this.secondaryCanvas,
+        this.secondaryEngine,
+        this.activeTreeGroup === 'secondary' ? highlightId : null,
+      );
     }
   }
 
-  private drawBinding(binding: CanvasBinding, engine: SimulationEngine): void {
+  private drawBinding(
+    binding: CanvasBinding,
+    engine: SimulationEngine,
+    highlightedCladeId: number | null = null,
+  ): void {
     const cfg = engine.getConfig();
     this.renderer.render(binding.ctx, engine.getRenderView(), binding.trails, {
       viewportWidth: binding.width,
@@ -384,7 +442,7 @@ export class LabController {
       animTimeSeconds: this.animTimeSeconds,
       reducedMotion: this.reducedMotion,
       selectedAgentId: null,
-      highlightedCladeId: null,
+      highlightedCladeId,
       hoveredObstacleId: null,
       draftObstacle: null,
       visionCones: false,
@@ -413,6 +471,12 @@ export class LabController {
       }
     }
 
+    const inspectedId = this.hoveredCladeId ?? this.pinnedCladeId;
+    const treeEngine =
+      this.activeTreeGroup === 'secondary' && this.secondaryEngine
+        ? this.secondaryEngine
+        : this.primaryEngine;
+
     this.onStateChange({
       experimentId: this.experimentId,
       isAb: def.isAb,
@@ -430,6 +494,12 @@ export class LabController {
       milestones: { ...this.milestones },
       samples: this.primaryEngine.getTelemetry(),
       clades: this.primaryEngine.getPhylogeny(),
+      secondaryClades: this.secondaryEngine ? this.secondaryEngine.getPhylogeny() : [],
+      hoveredCladeId: this.hoveredCladeId,
+      pinnedCladeId: this.pinnedCladeId,
+      inspectedCladeLiveTraits:
+        inspectedId !== null ? treeEngine.getCladeLiveTraits(inspectedId) : null,
+      activeTreeGroup: this.activeTreeGroup,
       chambers:
         this.experimentId === 'allopatric-speciation'
           ? computeChamberStats(primaryView, this.primaryEngine.getConfig().arenaWidth * 0.5)

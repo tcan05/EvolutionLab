@@ -1,14 +1,26 @@
 import type { AgentPool } from './agent-pool.ts';
-import { computeLocalTemperature, computeThermalStress } from './genetics.ts';
-import { clamp, hasLineOfSight, normalizeAngleDelta } from './geometry.ts';
+import {
+  computeEffectiveMaxSpeed,
+  computeLocalTemperature,
+  computeThermalStress,
+} from './genetics.ts';
+import {
+  clamp,
+  computeForwardWallProximity,
+  hasLineOfSight,
+  normalizeAngleDelta,
+} from './geometry.ts';
 import type { SpatialHashGrid } from './spatial-grid.ts';
 import {
+  CARNIVORE_FOV_HALF_ARC,
   DIET_CARNIVORE,
   DIET_HERBIVORE,
+  FOCUS_CARRION,
   FOCUS_FOOD,
   FOCUS_NONE,
   FOCUS_PREDATOR,
   FOCUS_PREY,
+  HERBIVORE_FOV_HALF_ARC,
   type Obstacle,
 } from './types.ts';
 
@@ -20,8 +32,14 @@ export interface SensoryContext {
   readonly foodY: Float32Array;
   readonly foodEnergy: Float32Array;
   readonly foodGrid: SpatialHashGrid;
+  readonly carrionCount: number;
+  readonly carrionX: Float32Array;
+  readonly carrionY: Float32Array;
+  readonly carrionEnergy: Float32Array;
+  readonly carrionGrid: SpatialHashGrid;
   readonly obstacles: readonly Obstacle[];
   readonly arenaWidth: number;
+  readonly arenaHeight: number;
   readonly temperature: number;
   readonly temperatureGradient: number;
   readonly allowCarnivoreCannibalism: boolean;
@@ -45,6 +63,21 @@ function writeTargetInput(
   inputs[slot + 1] = 1 - Math.sqrt(distSq) / vision;
 }
 
+function isWithinFov(
+  ax: number,
+  ay: number,
+  heading: number,
+  tx: number,
+  ty: number,
+  dSq: number,
+  fovHalfArc: number,
+  closeSenseSq: number,
+): boolean {
+  if (dSq <= closeSenseSq) return true;
+  const relAngle = normalizeAngleDelta(Math.atan2(ty - ay, tx - ax) - heading);
+  return Math.abs(relAngle) <= fovHalfArc;
+}
+
 export function populateSensoryInputs(i: number, ctx: SensoryContext): void {
   const { agents: a, nnInputs, obstacles, queryScratch } = ctx;
   const ax = a.x[i];
@@ -53,11 +86,15 @@ export function populateSensoryInputs(i: number, ctx: SensoryContext): void {
   const vision = a.visionRange[i];
   const visionSq = vision * vision;
   const diet = a.diet[i];
+  const isCarnivore = diet === DIET_CARNIVORE;
+  const fovHalfArc = isCarnivore ? CARNIVORE_FOV_HALF_ARC : HERBIVORE_FOV_HALF_ARC;
+  const closeSenseSq = a.size[i] * 2.2 * (a.size[i] * 2.2);
 
   nnInputs.fill(0);
   let bestFoodIdx = -1;
+  let bestCarrionIdx = -1;
 
-  if (diet === DIET_HERBIVORE && ctx.foodCount > 0) {
+  if (!isCarnivore && ctx.foodCount > 0) {
     const fHits = ctx.foodGrid.queryRadiusInto(
       ax,
       ay,
@@ -70,10 +107,14 @@ export function populateSensoryInputs(i: number, ctx: SensoryContext): void {
     for (let k = 0; k < fHits; k++) {
       const fi = queryScratch[k];
       if (ctx.foodEnergy[fi] <= 0) continue;
-      const dx = ctx.foodX[fi] - ax;
-      const dy = ctx.foodY[fi] - ay;
-      const dSq = dx * dx + dy * dy;
-      if (dSq < bestDistSq && hasLineOfSight(ax, ay, ctx.foodX[fi], ctx.foodY[fi], obstacles)) {
+      const fx = ctx.foodX[fi];
+      const fy = ctx.foodY[fi];
+      const dSq = (fx - ax) * (fx - ax) + (fy - ay) * (fy - ay);
+      if (
+        dSq < bestDistSq &&
+        isWithinFov(ax, ay, heading, fx, fy, dSq, fovHalfArc, closeSenseSq) &&
+        hasLineOfSight(ax, ay, fx, fy, obstacles)
+      ) {
         bestDistSq = dSq;
         bestFoodIdx = fi;
       }
@@ -88,6 +129,44 @@ export function populateSensoryInputs(i: number, ctx: SensoryContext): void {
         vision,
         ctx.foodX[bestFoodIdx],
         ctx.foodY[bestFoodIdx],
+        bestDistSq,
+      );
+    }
+  } else if (isCarnivore && ctx.carrionCount > 0) {
+    const cHits = ctx.carrionGrid.queryRadiusInto(
+      ax,
+      ay,
+      vision,
+      ctx.carrionX,
+      ctx.carrionY,
+      queryScratch,
+    );
+    let bestDistSq = visionSq;
+    for (let k = 0; k < cHits; k++) {
+      const ci = queryScratch[k];
+      if (ctx.carrionEnergy[ci] <= 0) continue;
+      const cx = ctx.carrionX[ci];
+      const cy = ctx.carrionY[ci];
+      const dSq = (cx - ax) * (cx - ax) + (cy - ay) * (cy - ay);
+      if (
+        dSq < bestDistSq &&
+        isWithinFov(ax, ay, heading, cx, cy, dSq, fovHalfArc, closeSenseSq) &&
+        hasLineOfSight(ax, ay, cx, cy, obstacles)
+      ) {
+        bestDistSq = dSq;
+        bestCarrionIdx = ci;
+      }
+    }
+    if (bestCarrionIdx !== -1) {
+      writeTargetInput(
+        nnInputs,
+        0,
+        ax,
+        ay,
+        heading,
+        vision,
+        ctx.carrionX[bestCarrionIdx],
+        ctx.carrionY[bestCarrionIdx],
         bestDistSq,
       );
     }
@@ -106,11 +185,12 @@ export function populateSensoryInputs(i: number, ctx: SensoryContext): void {
     const oy = a.y[other];
     const dSq = (ox - ax) * (ox - ax) + (oy - ay) * (oy - ay);
     if (dSq >= bestPredDistSq && dSq >= bestTargetDistSq) continue;
+    if (!isWithinFov(ax, ay, heading, ox, oy, dSq, fovHalfArc, closeSenseSq)) continue;
     if (!hasLineOfSight(ax, ay, ox, oy, obstacles)) continue;
 
     const otherDiet = a.diet[other];
     const isPredator =
-      diet === DIET_HERBIVORE
+      !isCarnivore
         ? otherDiet === DIET_CARNIVORE
         : ctx.allowCarnivoreCannibalism && otherDiet === DIET_CARNIVORE;
     const isTarget = otherDiet === DIET_HERBIVORE;
@@ -138,6 +218,19 @@ export function populateSensoryInputs(i: number, ctx: SensoryContext): void {
     );
   }
   if (bestTargetIdx !== -1) {
+    let targetX = a.x[bestTargetIdx];
+    let targetY = a.y[bestTargetIdx];
+    if (isCarnivore) {
+      // Velocity-lead intercept point for active hunters
+      const dist = Math.sqrt(bestTargetDistSq);
+      const myEffSpeed = Math.max(40, computeEffectiveMaxSpeed(a.speed[i], a.energyEfficiency[i]));
+      const leadT = clamp(dist / (myEffSpeed * 1.15), 0, 0.45);
+      targetX += Math.cos(a.heading[bestTargetIdx]) * a.currentSpeed[bestTargetIdx] * leadT;
+      targetY += Math.sin(a.heading[bestTargetIdx]) * a.currentSpeed[bestTargetIdx] * leadT;
+      nnInputs[6] = clamp((a.size[i] - a.size[bestTargetIdx] * 0.65) / 14, -1, 1);
+    } else {
+      nnInputs[6] = clamp((a.size[bestTargetIdx] - a.size[i]) / 16, -1, 1);
+    }
     writeTargetInput(
       nnInputs,
       4,
@@ -145,33 +238,48 @@ export function populateSensoryInputs(i: number, ctx: SensoryContext): void {
       ay,
       heading,
       vision,
-      a.x[bestTargetIdx],
-      a.y[bestTargetIdx],
+      targetX,
+      targetY,
       bestTargetDistSq,
     );
   }
 
-  nnInputs[6] = clamp(a.energy[i] / a.maxEnergy[i], 0, 1);
+  nnInputs[7] = clamp(a.energy[i] / a.maxEnergy[i], 0, 1);
   const localTemp = computeLocalTemperature(
     ax,
     ctx.arenaWidth,
     ctx.temperature,
     ctx.temperatureGradient,
   );
-  nnInputs[7] = computeThermalStress(a.size[i], localTemp);
+  nnInputs[8] = computeThermalStress(a.size[i], localTemp);
+  nnInputs[9] = computeForwardWallProximity(
+    ax,
+    ay,
+    heading,
+    Math.min(vision, 120),
+    obstacles,
+    ctx.arenaWidth,
+    ctx.arenaHeight,
+  );
+  nnInputs[10] = a.mem0[i];
+  nnInputs[11] = a.mem1[i];
 
   if (bestPredIdx !== -1) {
     a.focusKind[i] = FOCUS_PREDATOR;
     a.focusX[i] = a.x[bestPredIdx];
     a.focusY[i] = a.y[bestPredIdx];
-  } else if (diet === DIET_HERBIVORE && bestFoodIdx !== -1) {
+  } else if (!isCarnivore && bestFoodIdx !== -1) {
     a.focusKind[i] = FOCUS_FOOD;
     a.focusX[i] = ctx.foodX[bestFoodIdx];
     a.focusY[i] = ctx.foodY[bestFoodIdx];
-  } else if (diet === DIET_CARNIVORE && bestTargetIdx !== -1) {
+  } else if (isCarnivore && bestTargetIdx !== -1) {
     a.focusKind[i] = FOCUS_PREY;
     a.focusX[i] = a.x[bestTargetIdx];
     a.focusY[i] = a.y[bestTargetIdx];
+  } else if (isCarnivore && bestCarrionIdx !== -1) {
+    a.focusKind[i] = FOCUS_CARRION;
+    a.focusX[i] = ctx.carrionX[bestCarrionIdx];
+    a.focusY[i] = ctx.carrionY[bestCarrionIdx];
   } else {
     a.focusKind[i] = FOCUS_NONE;
     a.focusX[i] = 0;

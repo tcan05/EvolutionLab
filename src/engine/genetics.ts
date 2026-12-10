@@ -1,5 +1,5 @@
 import { clamp } from './geometry.ts';
-import { createRandomWeights } from './neural-net.ts';
+import { createInitialWeights } from './neural-net.ts';
 import type { SeededRng } from './prng.ts';
 import {
   NN_WEIGHT_COUNT,
@@ -52,12 +52,19 @@ export function clampTraits(traits: PhysicalTraits): PhysicalTraits {
 }
 
 export function createRandomGenome(rng: SeededRng, diet: DietType): Genome {
+  const isCarnivore = diet === 'carnivore';
   const traits: PhysicalTraits = {
-    speed: rng.nextRange(TRAIT_BOUNDS.speed.min * 1.3, TRAIT_BOUNDS.speed.max * 0.75),
-    size: rng.nextRange(TRAIT_BOUNDS.size.min * 1.4, TRAIT_BOUNDS.size.max * 0.75),
+    speed: rng.nextRange(
+      TRAIT_BOUNDS.speed.min * (isCarnivore ? 1.7 : 1.3),
+      TRAIT_BOUNDS.speed.max * (isCarnivore ? 0.8 : 0.75),
+    ),
+    size: rng.nextRange(
+      TRAIT_BOUNDS.size.min * (isCarnivore ? 1.6 : 1.4),
+      TRAIT_BOUNDS.size.max * 0.75,
+    ),
     visionRange: rng.nextRange(
-      TRAIT_BOUNDS.visionRange.min * 1.4,
-      TRAIT_BOUNDS.visionRange.max * 0.75,
+      TRAIT_BOUNDS.visionRange.min * (isCarnivore ? 1.9 : 1.4),
+      TRAIT_BOUNDS.visionRange.max * (isCarnivore ? 0.85 : 0.75),
     ),
     energyEfficiency: rng.nextRange(0.25, 0.75),
     mutationRate: rng.nextRange(0.05, 0.2),
@@ -67,7 +74,7 @@ export function createRandomGenome(rng: SeededRng, diet: DietType): Genome {
   return {
     diet,
     traits: clampTraits(traits),
-    weights: createRandomWeights(rng),
+    weights: createInitialWeights(rng, diet),
   };
 }
 
@@ -164,14 +171,20 @@ export function computeMetabolicCostPerSecond(
   return (basal + movement + vision + thermal) * efficiencyFactor;
 }
 
-export function computeGeneticDistance(
+export function computeSenescenceMultiplier(ageTicks: number, senescenceAgeTicks: number): number {
+  if (ageTicks <= senescenceAgeTicks) return 1;
+  const over = (ageTicks - senescenceAgeTicks) / 1200;
+  return 1 + over * over * 2.5;
+}
+
+export function computeGeneticDistanceBreakdown(
   traitsA: PhysicalTraits,
   weightsA: Float32Array,
   traitsB: PhysicalTraits,
   weightsB: Float32Array,
   offsetA = 0,
   offsetB = 0,
-): number {
+): { total: number; traitRms: number; weightRms: number } {
   let traitSqSum = 0;
   for (let i = 0; i < TRAIT_NAMES.length; i++) {
     const key = TRAIT_NAMES[i];
@@ -188,5 +201,27 @@ export function computeGeneticDistance(
   }
   const weightRms = Math.sqrt(weightSqSum / NN_WEIGHT_COUNT);
 
-  return 0.6 * traitRms + 0.4 * weightRms;
+  return {
+    total: 0.6 * traitRms + 0.4 * weightRms,
+    traitRms,
+    weightRms,
+  };
+}
+
+export function computeGeneticDistance(
+  traitsA: PhysicalTraits,
+  weightsA: Float32Array,
+  traitsB: PhysicalTraits,
+  weightsB: Float32Array,
+  offsetA = 0,
+  offsetB = 0,
+): number {
+  return computeGeneticDistanceBreakdown(
+    traitsA,
+    weightsA,
+    traitsB,
+    weightsB,
+    offsetA,
+    offsetB,
+  ).total;
 }

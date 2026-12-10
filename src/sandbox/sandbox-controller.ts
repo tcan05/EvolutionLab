@@ -8,6 +8,8 @@ import {
   type EnvironmentState,
   type Obstacle,
   type PhysicalTraits,
+  type ReproductionMode,
+  type RuntimeConfigPatch,
   type SimulationSnapshot,
   type TelemetrySample,
 } from '../engine/index.ts';
@@ -41,6 +43,13 @@ export interface VisualToggles {
   trails: boolean;
 }
 
+export const DEFAULT_VISUAL_TOGGLES: VisualToggles = {
+  visionCones: false,
+  energyBars: true,
+  neuralFocus: false,
+  trails: false,
+};
+
 export interface SandboxHudState {
   tick: number;
   fps: number;
@@ -50,8 +59,13 @@ export interface SandboxHudState {
   herbivoreCount: number;
   carnivoreCount: number;
   foodCount: number;
+  carrionCount: number;
   activeClades: number;
   meanGeneration: number;
+  reproductionMode: ReproductionMode;
+  dietMutationChance: number;
+  allowCarnivoreCannibalism: boolean;
+  speciationThreshold: number;
   environment: EnvironmentState;
   visualToggles: VisualToggles;
   activeTool: CanvasTool;
@@ -101,7 +115,7 @@ export class SandboxController {
   private viewportWidth = 800;
   private viewportHeight = 600;
 
-  private isRunning = true;
+  private isRunning = false;
   private speedMultiplier: SpeedMultiplier = 1;
   private tickAccumulator = 0;
   private animTimeSeconds = 0;
@@ -113,17 +127,13 @@ export class SandboxController {
   private resizeObserver: ResizeObserver | null = null;
   private onAnalyticsChange: ((state: AnalyticsState) => void) | null = null;
   private analyticsOpen = false;
+  private treeOpen = false;
   private events: TelemetryEvent[] = [];
   private pinnedCladeId: number | null = null;
   private hoveredCladeId: number | null = null;
 
   private activeTool: CanvasTool = 'inspect';
-  private visualToggles: VisualToggles = {
-    visionCones: false,
-    energyBars: false,
-    neuralFocus: false,
-    trails: true,
-  };
+  private visualToggles: VisualToggles = { ...DEFAULT_VISUAL_TOGGLES };
   private selectedAgentId: number | null = null;
   private followSelected = false;
   private barrierWallId: number | null = null;
@@ -158,6 +168,8 @@ export class SandboxController {
     this.engine = new SimulationEngine({
       initialHerbivores: this.initialHerbivores,
       initialCarnivores: this.initialCarnivores,
+      senescenceEnabled: true,
+      carrionEnabled: true,
     });
     this.renderer = new OrganicRenderer();
     const cfg = this.engine.getConfig();
@@ -178,7 +190,8 @@ export class SandboxController {
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
     this.canvas.addEventListener('pointermove', this.handlePointerMove);
     this.canvas.addEventListener('pointerup', this.handlePointerUp);
-    this.canvas.addEventListener('pointercancel', this.handlePointerUp);
+    this.canvas.addEventListener('pointercancel', this.handlePointerCancel);
+    this.canvas.addEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.addEventListener('wheel', this.handleWheel, { passive: false });
 
     this.emitHud('Simulation initialized');
@@ -197,12 +210,16 @@ export class SandboxController {
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
     this.canvas.removeEventListener('pointerup', this.handlePointerUp);
-    this.canvas.removeEventListener('pointercancel', this.handlePointerUp);
+    this.canvas.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.canvas.removeEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.removeEventListener('wheel', this.handleWheel);
   }
 
   togglePlay(): void {
     this.isRunning = !this.isRunning;
+    if (!this.isRunning) {
+      this.tickAccumulator = 0;
+    }
     this.emitHud(this.isRunning ? 'Simulation resumed' : 'Simulation paused');
   }
 
@@ -217,6 +234,7 @@ export class SandboxController {
 
   setSpeed(speed: SpeedMultiplier): void {
     this.speedMultiplier = speed;
+    this.tickAccumulator = 0;
     this.emitHud(`Simulation speed set to ${speed}x`);
   }
 
@@ -229,12 +247,12 @@ export class SandboxController {
       initialHerbivores: this.initialHerbivores,
       initialCarnivores: this.initialCarnivores,
     });
+    this.cancelActivePointer();
     this.trails.clear();
     this.selectedAgentId = null;
     this.followSelected = false;
     this.barrierWallId = null;
     this.hoveredObstacleId = null;
-    this.draftObstacle = null;
     this.pinnedCladeId = null;
     this.hoveredCladeId = null;
     this.events = [];
@@ -249,11 +267,11 @@ export class SandboxController {
     const cfg = this.engine.getConfig();
     this.initialHerbivores = cfg.initialHerbivores;
     this.initialCarnivores = cfg.initialCarnivores;
+    this.cancelActivePointer();
     this.trails.clear();
     this.selectedAgentId = null;
     this.followSelected = false;
     this.hoveredObstacleId = null;
-    this.draftObstacle = null;
     this.pinnedCladeId = null;
     this.hoveredCladeId = null;
     this.events = [];
@@ -281,7 +299,16 @@ export class SandboxController {
 
   setEnvironment(patch: Partial<EnvironmentState>): void {
     this.engine.setEnvironment(patch);
+    if (!this.isRunning) this.drawFrame();
     this.emitHud();
+  }
+
+  updateRuntimeConfig(patch: RuntimeConfigPatch): void {
+    this.engine.updateRuntimeConfig(patch);
+    this.emitHud();
+    if (patch.speciationThreshold !== undefined) {
+      this.emitAnalytics(true);
+    }
   }
 
   toggleFamine(): void {
@@ -353,9 +380,10 @@ export class SandboxController {
   }
 
   setTool(tool: CanvasTool): void {
+    this.cancelActivePointer();
     this.activeTool = tool;
     this.hoveredObstacleId = null;
-    this.draftObstacle = null;
+    if (!this.isRunning) this.drawFrame();
     this.emitHud(`Active tool: ${tool}`);
   }
 
@@ -377,7 +405,7 @@ export class SandboxController {
 
   setAnalyticsSubscriber(fn: ((state: AnalyticsState) => void) | null): void {
     this.onAnalyticsChange = fn;
-    if (fn && this.analyticsOpen) {
+    if (fn && (this.analyticsOpen || this.treeOpen)) {
       this.emitAnalytics(true);
     }
   }
@@ -385,6 +413,21 @@ export class SandboxController {
   setAnalyticsOpen(open: boolean): void {
     this.analyticsOpen = open;
     if (open) {
+      this.emitAnalytics(true);
+    } else if (!this.treeOpen && this.hoveredCladeId !== null) {
+      this.hoveredCladeId = null;
+      if (!this.isRunning) this.drawFrame();
+      this.emitAnalytics(true);
+    }
+  }
+
+  setTreeOpen(open: boolean): void {
+    this.treeOpen = open;
+    if (open) {
+      this.emitAnalytics(true);
+    } else if (!this.analyticsOpen && this.hoveredCladeId !== null) {
+      this.hoveredCladeId = null;
+      if (!this.isRunning) this.drawFrame();
       this.emitAnalytics(true);
     }
   }
@@ -399,9 +442,41 @@ export class SandboxController {
   togglePinnedClade(id: number | null): void {
     const next = id !== null && this.pinnedCladeId === id ? null : id;
     this.pinnedCladeId = next;
+    if (next === null) {
+      this.hoveredCladeId = null;
+    }
     if (!this.isRunning) this.drawFrame();
     this.emitHud(next === null ? 'Clade highlight cleared' : `Highlighted clade ${next}`);
     this.emitAnalytics(true);
+  }
+
+  pinClade(id: number): void {
+    this.pinnedCladeId = id;
+    if (!this.isRunning) this.drawFrame();
+    this.emitHud(`Highlighted clade ${id}`);
+    this.emitAnalytics(true);
+  }
+
+  focusClade(cladeId: number): boolean {
+    const pos = this.engine.getCladeRepresentativePosition(cladeId);
+    this.pinnedCladeId = cladeId;
+    this.hoveredCladeId = null;
+    if (!pos) {
+      if (!this.isRunning) this.drawFrame();
+      this.emitHud(`Clade ${cladeId} has no living organisms`);
+      this.emitAnalytics(true);
+      return false;
+    }
+    this.followSelected = false;
+    this.camera = {
+      x: pos.x,
+      y: pos.y,
+      zoom: Math.max(this.camera.zoom, 1.15),
+    };
+    if (!this.isRunning) this.drawFrame();
+    this.emitHud(`Located clade ${cladeId} on canvas`);
+    this.emitAnalytics(true);
+    return true;
   }
 
   exportCsv(): void {
@@ -444,6 +519,7 @@ export class SandboxController {
   }
 
   resetCamera(): void {
+    this.followSelected = false;
     const cfg = this.engine.getConfig();
     this.camera = fitArenaToViewport(
       cfg.arenaWidth,
@@ -467,7 +543,7 @@ export class SandboxController {
     if (this.isRunning) {
       this.animTimeSeconds += dtMs * 0.001;
       const expectedTicks = (dtMs / (1000 / 60)) * this.speedMultiplier;
-      this.tickAccumulator += expectedTicks;
+      this.tickAccumulator = Math.min(this.tickAccumulator + expectedTicks, MAX_TICKS_PER_FRAME);
       const steps = Math.min(MAX_TICKS_PER_FRAME, Math.floor(this.tickAccumulator));
       if (steps > 0) {
         this.tickAccumulator -= steps;
@@ -492,7 +568,7 @@ export class SandboxController {
       this.lastHudEmitMs = nowMs;
       this.emitHud();
     }
-    if (this.analyticsOpen && nowMs - this.lastAnalyticsEmitMs >= ANALYTICS_THROTTLE_MS) {
+    if ((this.analyticsOpen || this.treeOpen) && nowMs - this.lastAnalyticsEmitMs >= ANALYTICS_THROTTLE_MS) {
       this.lastAnalyticsEmitMs = nowMs;
       this.emitAnalytics(false);
     }
@@ -573,8 +649,13 @@ export class SandboxController {
       herbivoreCount,
       carnivoreCount,
       foodCount: view.foodCount,
+      carrionCount: view.carrionCount,
       activeClades: latest?.activeCladeCount ?? 0,
       meanGeneration: latest?.meanGeneration ?? 0,
+      reproductionMode: cfg.reproductionMode,
+      dietMutationChance: cfg.dietMutationChance,
+      allowCarnivoreCannibalism: cfg.allowCarnivoreCannibalism,
+      speciationThreshold: cfg.speciationThreshold,
       environment: { ...view.environment },
       visualToggles: { ...this.visualToggles },
       activeTool: this.activeTool,
@@ -596,14 +677,14 @@ export class SandboxController {
 
   private emitAnalytics(force: boolean): void {
     if (!this.onAnalyticsChange) return;
-    if (!force && !this.analyticsOpen) return;
+    if (!force && !this.analyticsOpen && !this.treeOpen) return;
 
     const inspectedId = this.hoveredCladeId ?? this.pinnedCladeId;
     this.onAnalyticsChange({
       samples: this.engine.getTelemetry(),
       baseline: this.engine.getBaselineTelemetry(),
       clades: this.engine.getPhylogeny(),
-      events: this.events,
+      events: [...this.events],
       currentTick: this.engine.getRenderView().tick,
       pinnedCladeId: this.pinnedCladeId,
       hoveredCladeId: this.hoveredCladeId,
@@ -754,6 +835,27 @@ export class SandboxController {
         if (!this.isRunning) this.drawFrame();
         this.emitHud('Barrier obstacle removed');
       }
+    }
+  };
+
+  private cancelActivePointer(): void {
+    if (this.activePointerId !== null && this.canvas.hasPointerCapture(this.activePointerId)) {
+      this.canvas.releasePointerCapture(this.activePointerId);
+    }
+    this.activePointerId = null;
+    this.draftObstacle = null;
+  }
+
+  private readonly handlePointerCancel = (e: PointerEvent): void => {
+    if (e.pointerId !== this.activePointerId) return;
+    this.cancelActivePointer();
+    if (!this.isRunning) this.drawFrame();
+  };
+
+  private readonly handlePointerLeave = (): void => {
+    if (this.hoveredObstacleId !== null) {
+      this.hoveredObstacleId = null;
+      if (!this.isRunning) this.drawFrame();
     }
   };
 

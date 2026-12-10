@@ -54,6 +54,9 @@ describe('telemetry-export', () => {
         extinctionTick: null,
         currentPopulation: 20,
         peakPopulation: 22,
+        totalBorn: 25,
+        divergenceReason: 'root',
+        divergenceDistance: 0,
         founderTraits: {
           speed: 100,
           size: 10,

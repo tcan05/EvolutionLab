@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SimulationEngine } from '../../engine/index.ts';
 import {
   EXPERIMENTS,
   computeChamberStats,
@@ -82,5 +83,52 @@ describe('lab experiments', () => {
     const verdict = evaluateAbVerdict(ctrlA, ctrlB!, 'mutation');
     expect(verdict.ready).toBe(true);
     expect(verdict.summary.length).toBeGreaterThan(10);
+  });
+
+  it('does not award trait-shift on total extinction and reports extinction explicitly in A/B verdicts', () => {
+    const starving = new SimulationEngine({
+      seed: 101,
+      initialHerbivores: 0,
+      initialCarnivores: 0,
+      initialFood: 0,
+      foodBaseRegenPerSecond: 0,
+      telemetryIntervalTicks: 20,
+    });
+    starving.spawnAgent({ x: 200, y: 200, energy: 1 });
+    starving.setEnvironment({ temperature: 0.99 });
+    starving.step(160);
+    expect(starving.getRenderView().agentCount).toBe(0);
+    const milestones = evaluateMilestones('metabolic-tradeoffs', {
+      primary: starving,
+      secondary: null,
+      previous: {},
+    });
+    expect(milestones['trait-shift']).toBeUndefined();
+
+    const ctrlA = new SimulationEngine({
+      seed: 404,
+      initialHerbivores: 48,
+      initialCarnivores: 6,
+      initialFood: 120,
+      foodBaseRegenPerSecond: 14,
+      telemetryIntervalTicks: 20,
+    });
+    const ctrlB = new SimulationEngine({
+      seed: 404,
+      initialHerbivores: 0,
+      initialCarnivores: 0,
+      initialFood: 0,
+      foodBaseRegenPerSecond: 0,
+      telemetryIntervalTicks: 20,
+    });
+    ctrlB.spawnAgent({ x: 200, y: 200, energy: 1 });
+    ctrlB.setEnvironment({ temperature: 0.99 });
+    ctrlA.step(160);
+    ctrlB.step(160);
+    expect(ctrlA.getRenderView().agentCount).toBeGreaterThan(0);
+    expect(ctrlB.getRenderView().agentCount).toBe(0);
+    const extVerdict = evaluateAbVerdict(ctrlA, ctrlB, 'climate');
+    expect(extVerdict.ready).toBe(true);
+    expect(extVerdict.headline).toContain('Group B went extinct');
   });
 });
